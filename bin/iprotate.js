@@ -399,11 +399,16 @@ program
   });
 
 async function main() {
+  const args = process.argv.slice(2);
+  const isStart = args.includes('start') || args.length === 0;
+
   await program.parseAsync();
 
-  const updateChecker = require('../src/update-checker');
-  const config = new Config();
-  await updateChecker.run(config);
+  if (!isStart) {
+    const updateChecker = require('../src/update-checker');
+    const config = new Config();
+    await updateChecker.run(config);
+  }
 }
 
 main().catch(() => {});
