@@ -1,0 +1,27 @@
+{
+  "name": "iprotate",
+  "version": "1.0.0",
+  "description": "Rotate your outbound IP through SOCKS/HTTP proxies or Tor",
+  "main": "bin/iprotate.js",
+  "bin": {
+    "iprotate": "./bin/iprotate.js"
+  },
+  "scripts": {
+    "start": "node bin/iprotate.js",
+    "test": "node bin/iprotate.js --test",
+    "setup": "powershell -ExecutionPolicy Bypass -File setup.ps1"
+  },
+  "keywords": ["proxy", "tor", "socks5", "ip-rotation", "privacy", "vpn", "cli"],
+  "license": "MIT",
+  "dependencies": {
+    "chalk": "^4.1.2",
+    "commander": "^12.1.0",
+    "https-proxy-agent": "^7.0.4",
+    "node-fetch": "^2.7.0",
+    "ora": "^5.4.1",
+    "socks-proxy-agent": "^8.0.4"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
