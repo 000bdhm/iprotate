@@ -25,10 +25,16 @@ program
   .option('-l, --log <path>', 'Log file path')
   .option('--no-leak-check', 'Disable DNS leak check')
   .option('--no-auto-off', 'Disable auto proxy-off on exit/shutdown')
+  .option('--no-tor', 'Skip auto-starting Tor')
+  .option('--tor-port <port>', 'Tor SOCKS port', '9050')
   .action(async (opts) => {
     const config = new Config();
     const logger = new Logger(opts.log);
     const proxyManager = new ProxyManager(config, logger);
+    const { isTorRunning, startTor } = require('../tor');
+
+    const torPort = parseInt(opts.torPort);
+    const useTor = opts.tor !== false;
 
     if (opts.proxy) {
       proxyManager.addProxy(opts.proxy);
@@ -38,10 +44,21 @@ program
       const savedProxies = config.get('proxies', []);
       if (savedProxies.length > 0) {
         savedProxies.forEach(p => proxyManager.addProxy(p));
+      } else if (useTor) {
+        proxyManager.addProxy(`socks5://127.0.0.1:${torPort}`);
       } else {
-        console.log(chalk.red('No proxies configured. Add proxies first:'));
+        console.log(chalk.red('No proxies configured. Add one first:'));
         console.log(chalk.white('  iprotate proxy add socks5://host:port'));
-        console.log(chalk.white('  iprotate proxy add http://host:port'));
+        process.exit(1);
+      }
+    }
+
+    if (useTor && !isTorRunning(torPort)) {
+      const started = startTor(torPort);
+      if (!started) {
+        console.log(chalk.red('Failed to start Tor. You can:'));
+        console.log(chalk.white('  iprotate proxy add socks5://otherhost:port'));
+        console.log(chalk.white('  iprotate start --no-tor'));
         process.exit(1);
       }
     }

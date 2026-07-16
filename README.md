@@ -1,6 +1,6 @@
 # iprotate
 
-Windows CLI that rotates your outbound IP through SOCKS/HTTP proxies or Tor.
+Windows CLI that rotates your outbound IP through Tor or custom proxies.
 
 ## Install
 
@@ -10,31 +10,26 @@ On a fresh Windows machine:
 powershell -ExecutionPolicy Bypass -File setup.ps1
 ```
 
-This installs Node.js (if missing), npm dependencies, and Tor. Or just `npm install` if you already have Node 18+.
+Installs Node.js (if missing), npm dependencies, and Tor automatically.
+Or just `npm install` if you already have Node 18+.
 
 ## Quick start
 
 ```bash
-# add your proxy
-iprotate proxy add socks5://127.0.0.1:9050
-
-# start rotating every 2 minutes
 iprotate start
-
-# check what changed
-iprotate status
-
-# stop when done
-iprotate stop
 ```
+
+That's it. It auto-starts Tor and rotates your IP every 2 minutes.
 
 ## Commands
 
 | Command | What it does |
 |---------|-------------|
-| `iprotate start` | Start rotating IPs (default: every 120s) |
+| `iprotate start` | Start rotating via Tor (auto-starts Tor if needed) |
+| `iprotate start --no-tor` | Start without Tor (must have a proxy configured) |
+| `iprotate start --tor-port 9150` | Use a custom Tor SOCKS port |
 | `iprotate start -i 60` | Rotate every 60 seconds |
-| `iprotate start -p socks5://...` | Use a single proxy |
+| `iprotate start -p socks5://...` | Use a specific proxy instead of Tor |
 | `iprotate start -f proxies.txt` | Load proxies from file (one per line) |
 | `iprotate start -v` | Verify each proxy is alive before using |
 | `iprotate stop` | Stop rotation |
@@ -47,7 +42,24 @@ iprotate stop
 | `iprotate config` | Show all settings |
 | `iprotate config <key> <value>` | Set a config value |
 | `iprotate browser` | Show browser proxy setup guide |
-| `iprotate update` | Update settings / check for new version |
+
+## Configuration
+
+Stored in `~/.iprotate/config.json`. Set values with:
+
+```bash
+iprotate config interval 60
+iprotate config verify true
+```
+
+Key settings:
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `interval` | `120` | Seconds between rotations |
+| `verify` | `false` | Check each proxy is alive before using |
+| `leakCheck` | `true` | Check for DNS leaks |
+| `githubRepo` | — | GitHub repo for update checks (e.g. `000bdhm/iprotate`) |
 
 ## System-wide proxy
 
@@ -63,14 +75,14 @@ These set the Windows system proxy (WinHTTP + Internet Settings) so *all* traffi
 ## Update checker
 
 ```bash
-iprotate update set-repo yourname/iprotate   # point to your GitHub repo
+iprotate update set-repo 000bdhm/iprotate
 ```
 
 Once set, iprotate checks GitHub for a newer release after every command and prompts:
 
 ```
 Update available: v1.0.0 -> v1.1.0
-https://github.com/yourname/iprotate/releases/tag/v1.1.0
+https://github.com/000bdhm/iprotate/releases/tag/v1.1.0
 
 Update now? [Y]es [N]o [A]lways yes [D]isable >
 ```
@@ -79,17 +91,16 @@ Press Enter for yes, or type `a`/`d` to save your preference.
 
 ## How it works
 
-1. Picks the next proxy from your list
-2. Makes a request through it to check your visible IP
-3. Logs the result (IP, country, proxy used)
-4. Optionally checks for DNS leaks by comparing the proxy IP against a direct curl request
-5. Repeats on the configured interval
-
-Config lives in `~/.iprotate/config.json`.
+1. Starts Tor if not already running (listens on `127.0.0.1:9050`)
+2. Picks the next proxy from your list
+3. Makes a request through it to check your visible IP
+4. Logs the result (IP, country, proxy used)
+5. Optionally checks for DNS leaks by comparing the proxy IP against a direct curl request
+6. Repeats on the configured interval
 
 ## Requirements
 
 - Windows 10+
 - Node.js 18+
 - `curl.exe` on PATH (for DNS leak checks, bundled with Windows 10 1803+)
-- Tor (optional — only needed if routing through the Tor network)
+- Tor (installed automatically by `setup.ps1`, or place `tor.exe` in `.tor-bin/`)

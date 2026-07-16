@@ -10,22 +10,30 @@ const TOR_BIN_DIR = path.join(PROJECT_ROOT, '.tor-bin');
 const TOR_PATH = path.join(TOR_BIN_DIR, 'tor.exe');
 const TOR_DIR = TOR_BIN_DIR;
 const TOR_DATA_DIR = path.join(PROJECT_ROOT, '.tor-data');
-const TOR_PORT = 9050;
 const PID_FILE = path.join(TOR_DATA_DIR, 'tor.pid');
 
-function isTorRunning() {
+function isTorRunning(port) {
+  port = port || 9050;
   try {
-    const result = execSync('netstat -ano | findstr :9050 | findstr LISTENING', { encoding: 'utf8' });
+    const result = execSync(`netstat -ano | findstr :${port} | findstr LISTENING`, { encoding: 'utf8', shell: 'cmd.exe' });
     return result.trim().length > 0;
   } catch {
     return false;
   }
 }
 
-function startTor() {
-  if (isTorRunning()) {
+function startTor(port) {
+  port = port || 9050;
+
+  if (isTorRunning(port)) {
     console.log(chalk.yellow('Tor is already running'));
     return true;
+  }
+
+  if (!fs.existsSync(TOR_PATH)) {
+    console.log(chalk.red('tor.exe not found at ' + TOR_PATH));
+    console.log(chalk.gray('Run setup.ps1 to install Tor, or place tor.exe in .tor-bin/'));
+    return false;
   }
 
   if (!fs.existsSync(TOR_DATA_DIR)) {
@@ -36,7 +44,7 @@ function startTor() {
 
   const torrcPath = path.join(TOR_DIR, 'torrc');
   fs.writeFileSync(torrcPath, [
-    'SocksPort 9050',
+    `SocksPort ${port}`,
     `DataDirectory ${TOR_DATA_DIR}`,
     `Log notice file ${path.join(TOR_DATA_DIR, 'tor.log')}`
   ].join('\n'));
@@ -54,9 +62,9 @@ function startTor() {
 
   console.log(chalk.cyan('Waiting for Tor to bootstrap...'));
 
-  for (let i = 0; i < 20; i++) {
-    execSync('timeout /t 1 /nobreak >nul', { stdio: 'ignore' });
-    if (isTorRunning()) {
+  for (let i = 0; i < 30; i++) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+    if (isTorRunning(port)) {
       console.log(chalk.green('Tor is running'));
       return true;
     }
@@ -68,9 +76,9 @@ function startTor() {
 
 function stopTor() {
   try {
-    const result = execSync('netstat -ano | findstr :9050 | findstr LISTENING', { encoding: 'utf8' });
+    const result = execSync('netstat -ano | findstr :9050 | findstr LISTENING', { encoding: 'utf8', shell: 'cmd.exe' });
     const pid = result.trim().split(/\s+/).pop();
-    execSync(`taskkill /PID ${pid} /F`, { stdio: 'ignore' });
+    execSync(`taskkill /PID ${pid} /F`, { stdio: 'ignore', shell: 'cmd.exe' });
     console.log(chalk.green('Tor stopped'));
   } catch {
     console.log(chalk.yellow('Tor is not running'));
@@ -99,27 +107,31 @@ function torStatus() {
   }
 }
 
-const command = process.argv[2];
+module.exports = { isTorRunning, startTor, stopTor, torStatus, TOR_PATH };
 
-switch (command) {
-  case 'start':
-    startTor();
-    break;
-  case 'stop':
-    stopTor();
-    break;
-  case 'restart':
-    stopTor();
-    setTimeout(startTor, 2000);
-    break;
-  case 'status':
-    torStatus();
-    break;
-  default:
-    console.log(chalk.bold('\n  Tor Manager'));
-    console.log(chalk.white('  ─────────────────────────────'));
-    console.log('  node tor.js start    Start Tor');
-    console.log('  node tor.js stop     Stop Tor');
-    console.log('  node tor.js restart  Restart Tor');
-    console.log('  node tor.js status   Check status\n');
+if (require.main === module) {
+  const command = process.argv[2];
+
+  switch (command) {
+    case 'start':
+      startTor();
+      break;
+    case 'stop':
+      stopTor();
+      break;
+    case 'restart':
+      stopTor();
+      setTimeout(startTor, 2000);
+      break;
+    case 'status':
+      torStatus();
+      break;
+    default:
+      console.log(chalk.bold('\n  Tor Manager'));
+      console.log(chalk.white('  ─────────────────────────────'));
+      console.log('  node tor.js start    Start Tor');
+      console.log('  node tor.js stop     Stop Tor');
+      console.log('  node tor.js restart  Restart Tor');
+      console.log('  node tor.js status   Check status\n');
+  }
 }
