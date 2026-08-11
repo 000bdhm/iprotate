@@ -5,6 +5,7 @@ const fetch = require('node-fetch');
 const { checkIp, flagEmoji } = require('./network');
 
 const BOX_WIDTH = 40;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function printBox(title, rows) {
   const inner = BOX_WIDTH - 2;
@@ -136,7 +137,18 @@ class Rotator {
       }
 
       spinner.text = 'Checking new IP...';
-      const ipInfo = await checkIp(proxy);
+      const MAX_ATTEMPTS = 3;
+      let ipInfo;
+      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        try {
+          ipInfo = await checkIp(proxy);
+          break;
+        } catch (err) {
+          if (attempt === MAX_ATTEMPTS) throw err;
+          spinner.text = `IP check failed (${err.message}), retrying in 5s...`;
+          await sleep(5000);
+        }
+      }
 
       if (this.leakCheck) {
         const leaked = await this.checkDnsLeak(proxy);
@@ -177,6 +189,10 @@ class Rotator {
 
     } catch (err) {
       spinner.fail(`Rotation failed: ${err.message}`);
+      if ((this.config.get('currentProxy') || '').includes('127.0.0.1')) {
+        console.log(chalk.gray('  Tor not ready? Check .tor-data\\tor.log for bootstrap progress.'));
+        console.log(chalk.gray('  The next cycle (in ' + Math.round(this.interval / 1000) + 's) will retry automatically.'));
+      }
       this.proxyManager.markFailed();
     }
   }

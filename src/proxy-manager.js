@@ -22,8 +22,8 @@ class ProxyManager {
   normalizeProxy(url) {
     url = url.trim();
 
-    if (!url.match(/^((https?|socks[45]):\/\/)/)) {
-      url = `socks5://${url}`;
+    if (!url.match(/^((https?|socks[45]h?):\/\/)/)) {
+      url = `socks5h://${url}`;
     }
 
     return url;

@@ -19,7 +19,7 @@ program
   .command('start')
   .description('Start IP rotation (default: every 2 minutes)')
   .option('-i, --interval <seconds>', 'Rotation interval in seconds', '120')
-  .option('-p, --proxy <url>', 'Single proxy URL (socks5://host:port or http://host:port)')
+  .option('-p, --proxy <url>', 'Single proxy URL (socks5h://host:port or http://host:port)')
   .option('-f, --file <path>', 'Proxy list file (one proxy per line)')
   .option('-v, --verify', 'Verify proxy before using', false)
   .option('-l, --log <path>', 'Log file path')
@@ -42,13 +42,17 @@ program
       await proxyManager.loadFromFile(opts.file);
     } else {
       const savedProxies = config.get('proxies', []);
-      if (savedProxies.length > 0) {
-        savedProxies.forEach(p => proxyManager.addProxy(p));
+      // Ignore the old auto-Tor default (local-DNS socks5) that used to be
+      // persisted; the Tor proxy is derived and should never be saved.
+      const staleDefault = `socks5://127.0.0.1:${torPort}`;
+      const userProxies = savedProxies.filter(p => p !== staleDefault);
+      if (userProxies.length > 0) {
+        userProxies.forEach(p => proxyManager.addProxy(p));
       } else if (useTor) {
-        proxyManager.addProxy(`socks5://127.0.0.1:${torPort}`);
+        proxyManager.proxies.push(`socks5h://127.0.0.1:${torPort}`);
       } else {
         console.log(chalk.red('No proxies configured. Add one first:'));
-        console.log(chalk.white('  iprotate proxy add socks5://host:port'));
+        console.log(chalk.white('  iprotate proxy add socks5h://host:port'));
         process.exit(1);
       }
     }
@@ -57,7 +61,7 @@ program
       const started = startTor(torPort);
       if (!started) {
         console.log(chalk.red('Failed to start Tor. You can:'));
-        console.log(chalk.white('  iprotate proxy add socks5://otherhost:port'));
+        console.log(chalk.white('  iprotate proxy add socks5h://otherhost:port'));
         console.log(chalk.white('  iprotate start --no-tor'));
         process.exit(1);
       }
@@ -148,7 +152,7 @@ program
   .command('proxy')
   .description('Manage proxy list')
   .argument('[action]', 'add, remove, list, clear')
-  .argument('[url]', 'Proxy URL (socks5://host:port or http://host:port)')
+  .argument('[url]', 'Proxy URL (socks5h://host:port or http://host:port)')
   .action(async (action, url) => {
     const config = new Config();
 
@@ -158,7 +162,7 @@ program
       case 'add': {
         if (!url) {
           console.log(chalk.red('Usage: iprotate proxy add <url>'));
-          console.log(chalk.white('  Example: iprotate proxy add socks5://127.0.0.1:9050'));
+          console.log(chalk.white('  Example: iprotate proxy add socks5h://127.0.0.1:9050'));
           console.log(chalk.white('  Example: iprotate proxy add http://user:pass@proxy.com:8080'));
           return;
         }

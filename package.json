@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node bin/iprotate.js",
     "test": "node bin/iprotate.js --test",
-    "setup": "powershell -ExecutionPolicy Bypass -File setup.ps1"
+    "setup": "setup.bat"
   },
   "keywords": ["proxy", "tor", "socks5", "ip-rotation", "privacy", "vpn", "cli"],
   "license": "MIT",

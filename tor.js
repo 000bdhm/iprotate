@@ -22,6 +22,18 @@ function isTorRunning(port) {
   }
 }
 
+function readTorProgress(torLog) {
+  try {
+    if (!fs.existsSync(torLog)) return null;
+    const log = fs.readFileSync(torLog, 'utf8');
+    const matches = [...log.matchAll(/Bootstrapped (\d+)%/g)];
+    if (matches.length === 0) return null;
+    return `${parseInt(matches[matches.length - 1][1], 10)}%`;
+  } catch {
+    return null;
+  }
+}
+
 function startTor(port) {
   port = port || 9050;
 
@@ -32,7 +44,7 @@ function startTor(port) {
 
   if (!fs.existsSync(TOR_PATH)) {
     console.log(chalk.red('tor.exe not found at ' + TOR_PATH));
-    console.log(chalk.gray('Run setup.ps1 to install Tor, or place tor.exe in .tor-bin/'));
+    console.log(chalk.gray('Run setup.bat to install Tor, or place tor.exe in .tor-bin/'));
     return false;
   }
 
@@ -42,11 +54,16 @@ function startTor(port) {
 
   console.log(chalk.cyan('Starting Tor...'));
 
+  const torLog = path.join(TOR_DATA_DIR, 'tor.log');
+  if (fs.existsSync(torLog)) {
+    fs.unlinkSync(torLog);
+  }
+
   const torrcPath = path.join(TOR_DIR, 'torrc');
   fs.writeFileSync(torrcPath, [
     `SocksPort ${port}`,
     `DataDirectory ${TOR_DATA_DIR}`,
-    `Log notice file ${path.join(TOR_DATA_DIR, 'tor.log')}`
+    `Log notice file ${torLog}`
   ].join('\n'));
 
   const tor = spawn(TOR_PATH, [
@@ -60,17 +77,29 @@ function startTor(port) {
   tor.unref();
   fs.writeFileSync(PID_FILE, String(tor.pid));
 
-  console.log(chalk.cyan('Waiting for Tor to bootstrap...'));
+  console.log(chalk.cyan('Waiting for Tor to bootstrap (can take a minute or two on first run)...'));
 
-  for (let i = 0; i < 30; i++) {
+  const startedAt = Date.now();
+  const BOOTSTRAP_TIMEOUT_MS = 120000;
+  let lastProgress = null;
+
+  while (Date.now() - startedAt < BOOTSTRAP_TIMEOUT_MS) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
-    if (isTorRunning(port)) {
-      console.log(chalk.green('Tor is running'));
+
+    const progress = readTorProgress(torLog);
+    if (progress && progress !== lastProgress) {
+      lastProgress = progress;
+      console.log(chalk.gray(`  Tor ${progress}...`));
+    }
+
+    if (isTorRunning(port) && lastProgress === '100%') {
+      console.log(chalk.green('Tor is bootstrapped and running'));
       return true;
     }
   }
 
-  console.log(chalk.red('Tor failed to start'));
+  console.log(chalk.red(`Tor did not finish bootstrapping within ${BOOTSTRAP_TIMEOUT_MS / 1000}s`));
+  console.log(chalk.gray(`Check the log: ${torLog}`));
   return false;
 }
 

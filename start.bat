@@ -1,4 +1,6 @@
 @echo off
+setlocal EnableExtensions
+
 :: Auto-elevate to admin
 net session >nul 2>&1
 if %errorlevel% neq 0 (
@@ -6,16 +8,31 @@ if %errorlevel% neq 0 (
     exit /b
 )
 
+:: Paths (relative to project root)
+set "ROOT=%~dp0"
+if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
+set "TOR_EXE=%ROOT%\.tor-bin\tor.exe"
+set "TOR_DIR=%ROOT%\.tor-bin"
+set "TOR_DATA=%ROOT%\.tor-data"
+
+:: Pre-flight checks
+if not exist "%TOR_EXE%" (
+    echo [ERROR] tor.exe not found at "%TOR_EXE%"
+    echo          Run setup.bat first to install it.
+    echo.
+    pause
+    exit /b 1
+)
+if not exist "%ROOT%\node_modules" (
+    echo [ERROR] node_modules missing. Run setup.bat first to install dependencies.
+    echo.
+    pause
+    exit /b 1
+)
+
 :: Kill any old tor processes
 taskkill /IM tor.exe /F >nul 2>&1
 timeout /t 2 /nobreak >nul
-
-:: Paths (relative to project root)
-set "TOR_EXE=%~dp0.tor-bin\tor.exe"
-set "TOR_DIR=%~dp0.tor-bin"
-set "TOR_DATA=%~dp0.tor-data"
-set "SCRIPT_DIR=%~dp0"
-if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
 
 if not exist "%TOR_DATA%" mkdir "%TOR_DATA%"
 
@@ -27,8 +44,10 @@ echo Log notice file %TOR_DATA%\tor.log >> "%TOR_DIR%\torrc"
 :: Check if Tor is already running
 netstat -ano | findstr :9050 | findstr LISTENING >nul 2>&1
 if %errorlevel% neq 0 (
-    start /B "" "%TOR_EXE%" -f "%TOR_DIR%\torrc" >nul 2>&1
-    powershell -Command "$ok=$false; for ($i=0; $i -lt 30; $i++) { Start-Sleep 1; if (Select-String -Path '%~dp0.tor-data\tor.log' -Pattern '100%%' -Quiet) { $ok=$true; break } }; if (-not $ok) { Write-Host 'WARNING: Tor bootstrap timeout' }"
+    echo Starting Tor...
+    if exist "%TOR_DATA%\tor.log" del /q "%TOR_DATA%\tor.log"
+    start "iprotate-tor" /MIN "%TOR_EXE%" -f "%TOR_DIR%\torrc"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$log='%TOR_DATA%\tor.log'; $ok=$false; for ($i=0; $i -lt 120; $i++) { Start-Sleep 1; if (Test-Path $log) { if (Select-String -Path $log -Pattern '100%%' -Quiet) { $ok=$true; break } } }; if (-not $ok) { Write-Host 'WARNING: Tor bootstrap timeout - check .tor-data\tor.log' }"
 )
 
 netsh winhttp set proxy proxy-server="socks=127.0.0.1:9050" bypass-list="localhost;127.*;10.*;192.168.*" >nul
@@ -36,11 +55,11 @@ REG ADD "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v Pr
 REG ADD "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v ProxyServer /t REG_SZ /d "socks=127.0.0.1:9050" /f >nul
 REG ADD "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v ProxyOverride /t REG_SZ /d "localhost;127.*;10.*;192.168.*" /f >nul
 
-REG ADD "HKCU\Software\Microsoft\Windows\CurrentVersion\Group Policy\Scripts\Logoff\0" /v Script /t REG_SZ /d "powershell.exe -ExecutionPolicy Bypass -File \"%SCRIPT_DIR%\cleanup.ps1\"" /f >nul 2>&1
+REG ADD "HKCU\Software\Microsoft\Windows\CurrentVersion\Group Policy\Scripts\Logoff\0" /v Script /t REG_SZ /d "powershell.exe -ExecutionPolicy Bypass -File \"%ROOT%\cleanup.ps1\"" /f >nul 2>&1
 REG ADD "HKCU\Software\Microsoft\Windows\CurrentVersion\Group Policy\Scripts\Logoff\0" /v IsPowershell /t REG_DWORD /d 1 /f >nul 2>&1
 
-cd /d "%SCRIPT_DIR%"
+cd /d "%ROOT%"
 node bin\iprotate.js start
 
-powershell -ExecutionPolicy Bypass -File "%SCRIPT_DIR%\cleanup.ps1" >nul 2>&1
+powershell -ExecutionPolicy Bypass -File "%ROOT%\cleanup.ps1" >nul 2>&1
 pause

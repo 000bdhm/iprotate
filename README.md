@@ -6,8 +6,8 @@ Windows CLI that rotates your outbound IP through Tor or custom proxies.
 
 On a fresh Windows machine:
 
-```powershell
-powershell -ExecutionPolicy Bypass -File setup.ps1
+```bat
+setup.bat
 ```
 
 Installs Node.js (if missing), npm dependencies, and Tor automatically.
@@ -29,12 +29,12 @@ That's it. It auto-starts Tor and rotates your IP every 2 minutes.
 | `iprotate start --no-tor` | Start without Tor (must have a proxy configured) |
 | `iprotate start --tor-port 9150` | Use a custom Tor SOCKS port |
 | `iprotate start -i 60` | Rotate every 60 seconds |
-| `iprotate start -p socks5://...` | Use a specific proxy instead of Tor |
+| `iprotate start -p socks5h://...` | Use a specific proxy instead of Tor |
 | `iprotate start -f proxies.txt` | Load proxies from file (one per line) |
 | `iprotate start -v` | Verify each proxy is alive before using |
 | `iprotate stop` | Stop rotation |
 | `iprotate status` | Show running state, current IP, country |
-| `iprotate test -p socks5://...` | Check what IP a specific proxy shows |
+| `iprotate test -p socks5h://...` | Check what IP a specific proxy shows |
 | `iprotate proxy add <url>` | Add a proxy to the list |
 | `iprotate proxy remove <url>` | Remove a proxy |
 | `iprotate proxy list` | List configured proxies |
@@ -103,4 +103,4 @@ Press Enter for yes, or type `a`/`d` to save your preference.
 - Windows 10+
 - Node.js 18+
 - `curl.exe` on PATH (for DNS leak checks, bundled with Windows 10 1803+)
-- Tor (installed automatically by `setup.ps1`, or place `tor.exe` in `.tor-bin/`)
+- Tor (installed automatically by `setup.bat`, or place `tor.exe` in `.tor-bin/`)

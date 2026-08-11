@@ -32,7 +32,7 @@ if (-not $nodeInstalled) {
     Write-Status "Node.js v18+ not found. Downloading installer..."
 
     $arch = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
-    $installerUrl = "https://nodejs.org/dist/v20.15.1/node-v20.15.1-win-$arch.msi"
+    $installerUrl = "https://nodejs.org/dist/v24.19.0/node-v24.19.0-$arch.msi"
     $installerPath = "$env:TEMP\node-installer.msi"
 
     try {
@@ -124,8 +124,9 @@ if (-not $torInstalled) {
 
     # Try a few known download URL patterns
     $urls = @(
-        "https://www.torproject.org/dist/torbrowser/14.0.3/tor-expert-bundle-windows-$arch-14.0.3.tar.gz",
-        "https://www.torproject.org/download/tor/tor-expert-bundle-windows-$arch.tar.gz"
+        "https://www.torproject.org/dist/torbrowser/15.0.19/tor-expert-bundle-windows-$arch-15.0.19.tar.gz",
+        "https://archive.torproject.org/tor-package-archive/torbrowser/15.0.19/tor-expert-bundle-windows-$arch-15.0.19.tar.gz",
+        "https://www.torproject.org/dist/torbrowser/14.0.3/tor-expert-bundle-windows-$arch-14.0.3.tar.gz"
     )
 
     $downloaded = $false

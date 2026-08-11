@@ -25,10 +25,9 @@ function looksLikeIp(str) {
 }
 
 function flagEmoji(countryCode) {
-  if (!countryCode || countryCode.length !== 2) return '🏳️ ';
-  const code = countryCode.toUpperCase();
-  const points = [...code].map(c => 0x1f1e6 + (c.charCodeAt(0) - 65));
-  return String.fromCodePoint(...points);
+  // cmd doesn't render flag emoji — show the lowercase ISO country code instead.
+  if (!countryCode || countryCode.length !== 2) return '';
+  return countryCode.toLowerCase();
 }
 
 function createAgent(proxyUrl) {
@@ -67,6 +66,7 @@ async function geolocateIp(ip) {
 async function checkIp(proxyUrl) {
   const agent = createAgent(proxyUrl);
   let fallback = null;
+  let lastError = null;
 
   for (const service of IP_SERVICES) {
     try {
@@ -122,6 +122,7 @@ async function checkIp(proxyUrl) {
       // fallback and keep trying other services for country info.
       if (!fallback) fallback = result;
     } catch (err) {
+      lastError = err;
       continue;
     }
   }
@@ -136,7 +137,8 @@ async function checkIp(proxyUrl) {
     return fallback;
   }
 
-  throw new Error('All IP check services failed');
+  const detail = lastError ? ` (last error: ${lastError.message})` : '';
+  throw new Error(`All IP check services failed${detail}`);
 }
 
 async function rotateProxy(proxies, currentIndex) {
