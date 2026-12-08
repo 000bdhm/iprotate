@@ -2,8 +2,8 @@
 setlocal EnableExtensions
 title iprotate setup
 
-set "ROOT=%~dp0"
-if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
+:: This file lives in scripts\, so the project root is one level up.
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
 set "TOR_BIN=%ROOT%\.tor-bin"
 set "TOR_EXE=%TOR_BIN%\tor.exe"
 set "NODE_MSI=%TEMP%\iprotate-node.msi"
@@ -70,9 +70,10 @@ rem ==================== 2. npm dependencies ====================
 call :log "Step 2/3 - npm dependencies"
 echo    Installing npm dependencies...
 pushd "%ROOT%"
-call npm install --production --no-audit --no-fund
+call npm ci --omit=dev --no-audit --no-fund 2>nul
+if errorlevel 1 call npm install --omit=dev --no-audit --no-fund
 if errorlevel 1 (
-    call :log "ERROR: npm install failed"
+    call :log "ERROR: dependency install failed"
     popd
     goto :npm_fail
 )
@@ -177,7 +178,7 @@ echo.
 echo  ============================================
 echo    Setup finished
 echo  ============================================
-echo    Next step: double-click start.bat
+echo    Next step: double-click scripts\start.bat
 echo    Or run:  node bin\iprotate.js --help
 echo.
 echo    Full log saved to: %LOG%

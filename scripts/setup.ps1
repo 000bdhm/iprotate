@@ -2,7 +2,7 @@
 # Works on any Windows machine. Run as Administrator.
 
 $ErrorActionPreference = "Stop"
-$ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Definition
+$ProjectRoot = Split-Path -Parent $PSScriptRoot
 
 function Write-Status($msg) { Write-Host "[*] $msg" -ForegroundColor Cyan }
 function Write-Ok($msg)    { Write-Host "[+] $msg" -ForegroundColor Green }
@@ -66,9 +66,12 @@ if (-not $nodeInstalled) {
 Write-Status "Installing npm dependencies..."
 Push-Location $ProjectRoot
 
-& npm install --production 2>$null
+& npm ci --omit=dev --no-audit --no-fund 2>$null
 if ($LASTEXITCODE -ne 0) {
-    Write-Fail "npm install failed."
+    & npm install --omit=dev --no-audit --no-fund
+}
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail "Dependency install failed."
     Pop-Location
     exit 1
 }
@@ -124,9 +127,9 @@ if (-not $torInstalled) {
 
     # Try a few known download URL patterns
     $urls = @(
-        "https://www.torproject.org/dist/torbrowser/15.0.19/tor-expert-bundle-windows-$arch-15.0.19.tar.gz",
-        "https://archive.torproject.org/tor-package-archive/torbrowser/15.0.19/tor-expert-bundle-windows-$arch-15.0.19.tar.gz",
-        "https://www.torproject.org/dist/torbrowser/14.0.3/tor-expert-bundle-windows-$arch-14.0.3.tar.gz"
+        "https://www.torproject.org/dist/torbrowser/16.0.4/tor-expert-bundle-windows-$arch-16.0.4.tar.gz",
+        "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.4/tor-expert-bundle-windows-$arch-16.0.4.tar.gz",
+        "https://www.torproject.org/dist/torbrowser/15.0.26/tor-expert-bundle-windows-$arch-15.0.26.tar.gz"
     )
 
     $downloaded = $false

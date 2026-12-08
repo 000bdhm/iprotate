@@ -1,4 +1,16 @@
 node_modules/
+.freebuff/
+.cloud-attachments/
+desktop/.freebuff/
+desktop/.cloud-attachments/
+desktop/node_modules/
+desktop/out/
+desktop/dist/
 .tor-bin/
 .tor-data/
 *.log
+setup.log
+coverage/
+.env
+Thumbs.db
+.DS_Store

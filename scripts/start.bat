@@ -8,9 +8,9 @@ if %errorlevel% neq 0 (
     exit /b
 )
 
-:: Paths (relative to project root)
-set "ROOT=%~dp0"
-if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
+:: Paths (this file lives in scripts\, so the project root is one level up)
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+set "SCRIPTS=%~dp0"
 set "TOR_EXE=%ROOT%\.tor-bin\tor.exe"
 set "TOR_DIR=%ROOT%\.tor-bin"
 set "TOR_DATA=%ROOT%\.tor-data"
@@ -18,13 +18,13 @@ set "TOR_DATA=%ROOT%\.tor-data"
 :: Pre-flight checks
 if not exist "%TOR_EXE%" (
     echo [ERROR] tor.exe not found at "%TOR_EXE%"
-    echo          Run setup.bat first to install it.
+    echo          Run scripts\setup.bat first to install it.
     echo.
     pause
     exit /b 1
 )
 if not exist "%ROOT%\node_modules" (
-    echo [ERROR] node_modules missing. Run setup.bat first to install dependencies.
+    echo [ERROR] node_modules missing. Run scripts\setup.bat first to install dependencies.
     echo.
     pause
     exit /b 1
@@ -55,11 +55,11 @@ REG ADD "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v Pr
 REG ADD "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v ProxyServer /t REG_SZ /d "socks=127.0.0.1:9050" /f >nul
 REG ADD "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v ProxyOverride /t REG_SZ /d "localhost;127.*;10.*;192.168.*" /f >nul
 
-REG ADD "HKCU\Software\Microsoft\Windows\CurrentVersion\Group Policy\Scripts\Logoff\0" /v Script /t REG_SZ /d "powershell.exe -ExecutionPolicy Bypass -File \"%ROOT%\cleanup.ps1\"" /f >nul 2>&1
+REG ADD "HKCU\Software\Microsoft\Windows\CurrentVersion\Group Policy\Scripts\Logoff\0" /v Script /t REG_SZ /d "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%SCRIPTS%cleanup.ps1\"" /f >nul 2>&1
 REG ADD "HKCU\Software\Microsoft\Windows\CurrentVersion\Group Policy\Scripts\Logoff\0" /v IsPowershell /t REG_DWORD /d 1 /f >nul 2>&1
 
 cd /d "%ROOT%"
 node bin\iprotate.js start
 
-powershell -ExecutionPolicy Bypass -File "%ROOT%\cleanup.ps1" >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPTS%cleanup.ps1" >nul 2>&1
 pause

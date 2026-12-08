@@ -11,6 +11,7 @@ $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
 Set-ItemProperty -Path $regPath -Name ProxyEnable -Value 0 -Type DWord
 Remove-ItemProperty -Path $regPath -Name ProxyServer
 Remove-ItemProperty -Path $regPath -Name ProxyOverride
+Remove-ItemProperty -Path $regPath -Name AutoConfigURL
 
 # Notify system of proxy change
 $signature = '[DllImport("wininet.dll", SetLastError=true)]

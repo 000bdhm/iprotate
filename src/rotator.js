@@ -1,243 +1,321 @@
-const chalk = require('chalk');
-const ora = require('ora');
-const { spawnSync } = require('child_process');
-const fetch = require('node-fetch');
-const { checkIp, flagEmoji } = require('./network');
+'use strict';
 
-const BOX_WIDTH = 40;
+const { execFile } = require('node:child_process');
+const ora = require('ora');
+const ui = require('./ui');
+const { checkIp, formatCountryCode } = require('./network');
+const { isWindows } = require('./platform');
+
+const MAX_IP_CHECK_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 5_000;
+// The direct address only changes when the user's own connection does, so
+// there is no reason to look it up on every rotation.
+const DIRECT_IP_TTL_MS = 5 * 60 * 1000;
+// Cap the retry delay at a multiple of the interval so a dead pool still gets
+// retried at a predictable rate instead of drifting towards never.
+const MAX_BACKOFF_FACTOR = 8;
+
+let directIpCache = { ip: null, at: 0 };
+
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-function printBox(title, rows) {
-  const inner = BOX_WIDTH - 2;
-  const top = '  ┌' + '─'.repeat(inner) + '┐';
-  const bottom = '  └' + '─'.repeat(inner) + '┘';
-  const divider = '  ├' + '─'.repeat(inner) + '┤';
+/**
+ * Rotates through the configured proxy pool on a fixed interval.
+ *
+ * Scheduling uses a self-rescheduling timeout rather than setInterval: a slow
+ * or retrying rotation must not queue up overlapping attempts. After a failure
+ * the next attempt is delayed exponentially (capped at MAX_BACKOFF_FACTOR ×
+ * interval) and the failure count is persisted, so `status` shows a pool that
+ * has stopped working instead of an app that looks healthy.
+ */
+class Rotator {
+  constructor({
+    interval,
+    proxyManager,
+    logger,
+    config,
+    verify = false,
+    leakCheck = true,
+    autoOff = true,
+    createSpinner = text => ora(text),
+  }) {
+    this.interval = interval;
+    this.proxyManager = proxyManager;
+    this.logger = logger;
+    this.config = config;
+    this.verify = verify;
+    this.leakCheck = leakCheck;
+    this.autoOff = autoOff;
+    this.createSpinner = createSpinner;
 
-  // pads a line to `width` visible chars, then wraps it in a colored line
-  const line = (plainText, coloredText) => {
-    const spaces = ' '.repeat(Math.max(0, inner - 2 - plainText.length));
-    console.log(chalk.gray('  │ ') + coloredText + spaces + chalk.gray(' │'));
-  };
-
-  console.log('\n' + chalk.gray(top));
-  line(title, chalk.bold.green(title));
-  console.log(chalk.gray(divider));
-
-  const labelWidth = Math.max(...rows.map(([label]) => label.length)) + 2;
-  for (const [label, value] of rows) {
-    const plain = label + ' '.repeat(labelWidth - label.length) + value;
-    const colored = chalk.white(label) + ' '.repeat(labelWidth - label.length) + chalk.cyan(value);
-    line(plain, colored);
+    this.running = false;
+    this.timer = null;
+    this.rotationCount = 0;
+    this.failures = 0;
+    this.consecutiveFailures = Number(config ? config.get('consecutiveFailures', 0) : 0) || 0;
+    this.lastError = config ? config.get('lastError', null) : null;
   }
 
-  console.log(chalk.gray(bottom));
-}
-
-class Rotator {
-  constructor(options) {
-    this.interval = options.interval || 120000;
-    this.proxyManager = options.proxyManager;
-    this.logger = options.logger;
-    this.config = options.config;
-    this.verify = options.verify || false;
-    this.leakCheck = options.leakCheck !== false;
-    this.autoCleanup = options.autoCleanup !== false;
-    this.timer = null;
-    this.running = false;
-    this.rotationCount = 0;
+  /** How long to wait before the next attempt. */
+  retryDelay() {
+    if (this.consecutiveFailures <= 0) return this.interval;
+    return this.interval * Math.min(2 ** this.consecutiveFailures, MAX_BACKOFF_FACTOR);
   }
 
   start() {
     if (this.running) {
-      console.log(chalk.yellow('Rotation already running'));
+      ui.warn('Rotation is already running.');
       return;
     }
 
     this.running = true;
 
-    const rows = [
-      ['Interval', `${this.interval / 1000}s`],
-      ['Proxies', `${this.proxyManager.proxies.length}`],
-      ['Verify', this.verify ? 'Yes' : 'No'],
-      ['Leak check', this.leakCheck ? 'Yes' : 'No'],
-      ['Auto-off', this.autoCleanup ? 'Yes' : 'No'],
-    ];
-    printBox('IP Rotator Started', rows);
-    console.log(`  Press ${chalk.cyan('Ctrl+C')} to stop\n`);
+    ui.panel('IP rotation started', [
+      ['Interval', `${Math.round(this.interval / 1000)}s`],
+      ['Proxies', `${this.proxyManager.size}`],
+      ['Verify proxies', this.verify ? 'yes' : 'no'],
+      ['DNS leak check', this.leakCheck ? 'yes' : 'no'],
+      ['Restore proxy on exit', this.autoOff ? 'yes' : 'no'],
+    ]);
+    ui.info(`Press ${ui.style.accent('Ctrl+C')} to stop.`);
 
-    this.rotate();
+    process.once('SIGINT', () => this.stop());
+    process.once('SIGTERM', () => this.stop());
 
-    this.timer = setInterval(() => {
-      this.rotate();
-    }, this.interval);
-
-    process.on('SIGINT', () => {
-      this.stop();
-    });
-    process.on('SIGTERM', () => {
-      this.stop();
-    });
+    this.tick();
   }
 
-  stop() {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
+  async tick() {
+    if (!this.running) return;
+
+    try {
+      await this.rotate();
+    } finally {
+      if (this.running) {
+        this.timer = setTimeout(() => this.tick(), this.retryDelay());
+        // Keep the process alive between ticks even when stdin is not a TTY
+        // (e.g. running under a service manager or with redirected input).
+        this.timer.ref?.();
+      }
     }
-    this.running = false;
-    if (this.config) {
-      this.config.set('runningPid', null);
-    }
-    printBox('IP Rotator Stopped', [['Total rotations', `${this.rotationCount}`]]);
-    console.log();
-    this.runCleanup();
-    process.exit(0);
-  }
-
-  runCleanup() {
-    if (!this.autoCleanup) return;
-
-    try {
-      spawnSync('netsh', ['winhttp', 'reset', 'proxy'], { stdio: 'ignore', windowsHide: true });
-    } catch {}
-
-    try {
-      const regPath = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
-      spawnSync('REG', ['ADD', regPath, '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', '0', '/f'], { stdio: 'ignore', windowsHide: true });
-      spawnSync('REG', ['DELETE', regPath, '/v', 'ProxyServer', '/f'], { stdio: 'ignore', windowsHide: true });
-      spawnSync('REG', ['DELETE', regPath, '/v', 'ProxyOverride', '/f'], { stdio: 'ignore', windowsHide: true });
-    } catch {}
-
-    try {
-      const gpPath = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Group Policy\\Scripts\\Logoff\\0';
-      spawnSync('REG', ['DELETE', gpPath, '/f'], { stdio: 'ignore', windowsHide: true });
-    } catch {}
-
-    console.log(chalk.gray('  Proxy disabled, direct connection restored'));
   }
 
   async rotate() {
-    const spinner = ora('Rotating IP...').start();
+    const spinner = this.createSpinner('Rotating IP…').start();
+
+    let proxy = null;
 
     try {
-      const proxy = this.proxyManager.getNext();
+      proxy = this.proxyManager.next();
       if (!proxy) {
         spinner.fail('No proxies available');
-        return;
+        this.noteFailure(new Error('No proxies available'), null);
+        return null;
       }
 
-      spinner.text = `Testing proxy: ${proxy}`;
+      spinner.text = `Testing proxy ${proxy}`;
+      let ipInfo = null;
 
       if (this.verify) {
-        const alive = await this.proxyManager.verifyProxy(proxy);
-        if (!alive) {
-          spinner.fail(`Proxy dead: ${proxy}`);
-          return;
+        // The verification request already reports the exit address, so reuse
+        // it instead of asking a second time through the same proxy.
+        const startedAt = Date.now();
+        ipInfo = await this.proxyManager.verify(proxy);
+
+        if (!ipInfo) {
+          spinner.warn(`Proxy is unreachable, skipping: ${proxy}`);
+          this.noteFailure(new Error(`Proxy is unreachable: ${proxy}`), proxy);
+          return null;
         }
+
+        this.proxyManager.recordSuccess(proxy, { latencyMs: Date.now() - startedAt, persist: false });
       }
 
-      spinner.text = 'Checking new IP...';
-      const MAX_ATTEMPTS = 3;
-      let ipInfo;
-      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        try {
-          ipInfo = await checkIp(proxy);
-          break;
-        } catch (err) {
-          if (attempt === MAX_ATTEMPTS) throw err;
-          spinner.text = `IP check failed (${err.message}), retrying in 5s...`;
-          await sleep(5000);
-        }
+      spinner.text = 'Checking the new address';
+      ipInfo = ipInfo || (await this.checkWithRetry(proxy, spinner));
+
+      if (this.leakCheck && (await this.checkDnsLeak(ipInfo.ip))) {
+        spinner.warn('DNS leak detected: traffic may be exiting through your real IP');
       }
 
-      if (this.leakCheck) {
-        const leaked = await this.checkDnsLeak(proxy);
-        if (leaked) {
-          spinner.warn('DNS leak: your real IP may be visible');
-        }
-      }
+      this.rotationCount += 1;
+      this.clearFailures();
 
-      this.rotationCount++;
-      const flag = flagEmoji(ipInfo.countryCode);
+      const country = formatCountryCode(ipInfo.countryCode);
+
       spinner.succeed(
-        `${chalk.bold(`#${this.rotationCount}`)}  ` +
-        `${flag} ${chalk.cyan(ipInfo.ip)}   ` +
-        `${chalk.gray('Proxy')} ${chalk.cyan(proxy)}`
+        `#${this.rotationCount}  ${ui.style.accent(ipInfo.ip)}${country ? `  ${country}` : ''}`
       );
+      ui.muted(`${proxy}${ipInfo.country ? `  ·  ${ipInfo.country}` : ''}${ipInfo.org ? `  ·  ${ipInfo.org}` : ''}`);
 
-      if (ipInfo.country) {
-        console.log(
-          chalk.gray(`      ${ipInfo.country}${ipInfo.org ? ' · ' + ipInfo.org : ''}`)
-        );
-      }
+      this.record({ event: 'rotation', ...ipInfo, proxy, rotation: this.rotationCount });
 
-      this.logger.log({
-        time: new Date().toISOString(),
-        ip: ipInfo.ip,
-        proxy,
-        country: ipInfo.country,
-        rotation: this.rotationCount
-      });
-
-      if (this.config) {
-        this.config.set('currentProxy', proxy);
-        this.config.set('lastIp', ipInfo.ip);
-        this.config.set('lastCountryCode', ipInfo.countryCode);
-        this.config.set('lastCountry', ipInfo.country);
-        this.config.set('lastRotation', Date.now());
-      }
-
+      return ipInfo;
     } catch (err) {
       spinner.fail(`Rotation failed: ${err.message}`);
-      if ((this.config.get('currentProxy') || '').includes('127.0.0.1')) {
-        console.log(chalk.gray('  Tor not ready? Check .tor-data\\tor.log for bootstrap progress.'));
-        console.log(chalk.gray('  The next cycle (in ' + Math.round(this.interval / 1000) + 's) will retry automatically.'));
+
+      this.noteFailure(err, proxy);
+
+      if (proxy && proxy.includes('127.0.0.1')) {
+        ui.muted(`Tor may still be starting. Retrying in ${Math.round(this.retryDelay() / 1000)}s.`);
       }
-      this.proxyManager.markFailed();
+
+      return null;
     }
   }
 
-  async checkDnsLeak(proxy) {
-    try {
-      const agent = this.proxyManager.createAgent(proxy);
-      const proxyRes = await fetch('https://api.ipify.org', {
-        agent,
-        timeout: 8000
-      });
-      const proxyIp = (await proxyRes.text()).trim();
+  /** One place that counts a failure, marks the proxy and persists the reason. */
+  noteFailure(err, proxy) {
+    this.consecutiveFailures += 1;
+    this.failures += 1;
+    const message = (err && err.message) ? err.message : String(err);
+    this.lastError = message;
 
-      const directIp = await this.getDirectIp();
+    if (proxy) this.proxyManager.markFailed(proxy, { persist: false });
 
-      return proxyIp === directIp;
-    } catch {
-      return false;
-    }
-  }
-
-  getDirectIp() {
-    return new Promise((resolve, reject) => {
-      const child = spawnSync('curl.exe', [
-        '-s', '--noproxy', '*',
-        '--max-time', '8',
-        'https://api.ipify.org'
-      ], {
-        timeout: 10000,
-        windowsHide: true
-      });
-
-      if (child.error) {
-        if (child.error.code === 'ENOENT') {
-          reject(new Error('curl.exe not found on PATH — required for DNS leak checks on Windows'));
-        } else {
-          reject(child.error);
-        }
-      } else if (child.status !== 0) {
-        reject(new Error(`curl exited with code ${child.status}`));
-      } else {
-        resolve(child.stdout.toString().trim());
+    if (this.config) {
+      try {
+        this.config.update({
+          consecutiveFailures: this.consecutiveFailures,
+          lastError: message,
+          lastErrorAt: Date.now(),
+          proxyStats: this.proxyManager.statsSnapshot
+            ? this.proxyManager.statsSnapshot()
+            : this.config.get('proxyStats', {}),
+        });
+      } catch {
+        /* a failed config write must not stop rotation */
       }
+    }
+
+    this.logger?.log({
+      event: 'rotation_failed',
+      proxy,
+      error: message,
+      consecutiveFailures: this.consecutiveFailures,
     });
+  }
+
+  /** Reset the failure state in memory; `record()` persists it with the rest. */
+  clearFailures() {
+    this.consecutiveFailures = 0;
+    this.lastError = null;
+  }
+
+  async checkWithRetry(proxy, spinner) {
+    let lastError;
+    const startedAt = Date.now();
+
+    for (let attempt = 1; attempt <= MAX_IP_CHECK_ATTEMPTS; attempt += 1) {
+      try {
+        const info = await checkIp(proxy);
+        this.proxyManager.recordSuccess(proxy, { latencyMs: Date.now() - startedAt, persist: false });
+        return info;
+      } catch (err) {
+        lastError = err;
+        if (attempt === MAX_IP_CHECK_ATTEMPTS) break;
+
+        spinner.text = `IP check failed (${err.message}), retry ${attempt}/${MAX_IP_CHECK_ATTEMPTS - 1}`;
+        await sleep(RETRY_DELAY_MS);
+      }
+    }
+
+    throw lastError;
+  }
+
+  /**
+   * A leak shows up as the proxied request reporting the same address as a
+   * direct request, i.e. the proxy did not actually carry the traffic.
+   *
+   * The proxied address is passed in: it is the one the rotation just verified,
+   * so this costs a single direct request instead of two proxied ones.
+   */
+  async checkDnsLeak(proxiedIp) {
+    if (!proxiedIp) return false;
+
+    const directIp = await this.getDirectIp();
+    return Boolean(directIp) && proxiedIp === directIp;
+  }
+
+  getDirectIp({ force = false } = {}) {
+    if (!force && directIpCache.ip && Date.now() - directIpCache.at < DIRECT_IP_TTL_MS) {
+      return Promise.resolve(directIpCache.ip);
+    }
+
+    const curl = isWindows() ? 'curl.exe' : 'curl';
+
+    return new Promise(resolve => {
+      execFile(
+        curl,
+        ['-s', '--noproxy', '*', '--max-time', '8', 'https://api.ipify.org'],
+        { timeout: 10_000, windowsHide: true },
+        (err, stdout) => {
+          const ip = err ? null : String(stdout || '').trim();
+          if (ip) directIpCache = { ip, at: Date.now() };
+          resolve(ip || null);
+        }
+      );
+    });
+  }
+
+  record(entry) {
+    if (this.logger) this.logger.log(entry);
+    if (!this.config) return;
+
+    // One atomic write per rotation instead of one per setting, and the failure
+    // state is cleared in the same write so `status` never shows a stale error.
+    try {
+      this.config.update({
+        currentProxy: entry.proxy,
+        lastIp: entry.ip,
+        lastCountryCode: entry.countryCode || null,
+        lastCountry: entry.country || null,
+        lastRotation: Date.now(),
+        consecutiveFailures: 0,
+        lastError: null,
+        lastErrorAt: null,
+        proxyStats: this.proxyManager.statsSnapshot
+          ? this.proxyManager.statsSnapshot()
+          : this.config.get('proxyStats', {}),
+      });
+    } catch {
+      /* a failed config write must not stop rotation */
+    }
+  }
+
+  stop() {
+    if (!this.running) return;
+
+    this.running = false;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.config) { try { this.config.set('runningPid', null); } catch { /* best effort */ } }
+
+    ui.panel('IP rotation stopped', [
+      ['Rotations', `${this.rotationCount}`],
+      ['Failed attempts', `${this.failures}`],
+    ]);
+
+    this.restoreNetwork();
+    this.logger?.close();
+    process.exit(0);
+  }
+
+  /**
+   * Never leave the machine pointed at a proxy that is about to disappear.
+   */
+  restoreNetwork() {
+    if (!this.autoOff || !isWindows()) return;
+
+    try {
+      require('./platform').resetSystemProxy();
+      ui.muted('System proxy restored to a direct connection.');
+    } catch {
+      ui.warn('Could not reset the system proxy. Run: iprotate proxy-off');
+    }
   }
 }
 
-module.exports = { Rotator };
+module.exports = { Rotator, MAX_IP_CHECK_ATTEMPTS, RETRY_DELAY_MS, DIRECT_IP_TTL_MS, MAX_BACKOFF_FACTOR };

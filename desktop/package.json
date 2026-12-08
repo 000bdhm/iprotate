@@ -1,0 +1,116 @@
+{
+  "name": "iprotate-desktop",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Desktop GUI for iprotate",
+  "author": "000bdhm",
+  "license": "MIT",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "test": "npm --prefix .. test",
+    "typecheck": "tsc --noEmit",
+    "pack": "electron-vite build && electron-builder --win --dir",
+    "dist": "electron-vite build && electron-builder --win",
+    "prepack": "node scripts/check-release.mjs",
+    "predist": "node scripts/check-release.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/geist": "^5.3.0",
+    "@fontsource-variable/geist-mono": "^5.3.0",
+    "lucide-react": "^1.85.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.0.12",
+    "electron-vite": "^6.0.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.0",
+    "vite": "^8.4.0"
+  },
+  "build": {
+    "appId": "com.iprotate.desktop",
+    "productName": "iprotate",
+    "artifactName": "iprotate-${version}-setup.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "resources"
+    },
+    "files": [
+      "out/**/*",
+      "resources/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../src",
+        "to": "cli/src"
+      },
+      {
+        "from": "../bin",
+        "to": "cli/bin"
+      },
+      {
+        "from": "../scripts",
+        "to": "cli/scripts",
+        "filter": [
+          "*.bat",
+          "*.ps1"
+        ]
+      },
+      {
+        "from": "../package.json",
+        "to": "cli/package.json"
+      },
+      {
+        "from": "../node_modules",
+        "to": "cli/node_modules",
+        "filter": [
+          "**/*",
+          "!**/.bin/**",
+          "!**/*.md",
+          "!**/test/**",
+          "!**/tests/**",
+          "!**/*.map"
+        ]
+      },
+      {
+        "from": "../.tor-bin",
+        "to": "cli/.tor-bin"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "resources/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "iprotate",
+      "deleteAppDataOnUninstall": false
+    },
+    "copyright": "Copyright © 2026 000bdhm"
+  },
+  "homepage": "https://github.com/000bdhm/iprotate#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/000bdhm/iprotate.git"
+  }
+}

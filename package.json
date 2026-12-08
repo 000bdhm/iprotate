@@ -1,18 +1,33 @@
 {
   "name": "iprotate",
-  "version": "1.0.0",
-  "description": "Rotate your outbound IP through SOCKS/HTTP proxies or Tor",
-  "main": "bin/iprotate.js",
-  "bin": {
-    "iprotate": "./bin/iprotate.js"
-  },
-  "scripts": {
-    "start": "node bin/iprotate.js",
-    "test": "node bin/iprotate.js --test",
-    "setup": "setup.bat"
-  },
-  "keywords": ["proxy", "tor", "socks5", "ip-rotation", "privacy", "vpn", "cli"],
+  "version": "1.1.0",
+  "description": "Rotate your outbound IP through Tor or your own proxy pool, straight from a Windows terminal.",
   "license": "MIT",
+  "author": "000bdhm",
+  "homepage": "https://github.com/000bdhm/iprotate#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/000bdhm/iprotate.git"
+  },
+  "bugs": {
+    "url": "https://github.com/000bdhm/iprotate/issues"
+  },
+  "keywords": ["tor", "proxy", "socks5", "ip-rotation", "windows", "cli"],
+  "bin": {
+    "iprotate": "bin/iprotate.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "scripts/*.bat",
+    "scripts/*.ps1",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "gui": "npm --prefix desktop run dev"
+  },
   "dependencies": {
     "chalk": "^4.1.2",
     "commander": "^12.1.0",
@@ -22,6 +37,6 @@
     "socks-proxy-agent": "^8.0.4"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": "^18.0.0 || >=20.0.0"
   }
 }
