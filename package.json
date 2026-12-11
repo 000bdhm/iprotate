@@ -1,6 +1,6 @@
 {
   "name": "iprotate",
-  "version": "1.1.0",
+  "version": "1.2.0-beta.1",
   "description": "Rotate your outbound IP through Tor or your own proxy pool, straight from your terminal on Windows or Linux.",
   "license": "MIT",
   "author": "000bdhm",
