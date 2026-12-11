@@ -236,6 +236,7 @@ export interface IprotateApi {
   pickApps(): Promise<PickAppsResult>;
   listApps(): Promise<ListAppsResult>;
   resolveApps(files: string[]): Promise<PickAppsResult>;
+  launchApp(program: string): Promise<ActionResult & { unit?: string }>;
   pathForFile(file: File): string;
   saveSettings(partial: SettingsPatch): Promise<ActionResult>;
   setAutoStart(enabled: boolean): Promise<ActionResult>;

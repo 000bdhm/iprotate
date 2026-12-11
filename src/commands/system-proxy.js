@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const ora = require('ora');
+const animate = require('../animate');
 const { Config } = require('../config');
 const platform = require('../platform');
 const ui = require('../ui');
@@ -21,7 +21,7 @@ function parsePort(raw, fallback) {
 module.exports = program => {
   program
     .command('proxy-on')
-    .description('Route the whole system through a SOCKS5 proxy (Windows)')
+    .description('Route the whole system through a SOCKS5 proxy (Windows, GNOME on Linux)')
     .option('--host <host>', 'Proxy host', '127.0.0.1')
     .option('--port <port>', 'Proxy port (default: the configured Tor port)')
     .action(opts => {
@@ -36,7 +36,7 @@ module.exports = program => {
         return;
       }
 
-      const spinner = ora('Applying system proxy…').start();
+      const spinner = animate.spinner('Applying system proxy…').start();
 
       try {
         const result = platform.applySystemProxy({ host: opts.host, port });
@@ -59,9 +59,9 @@ module.exports = program => {
 
   program
     .command('proxy-off')
-    .description('Restore a direct connection (Windows)')
+    .description('Restore a direct connection (Windows, GNOME on Linux)')
     .action(() => {
-      const spinner = ora('Removing system proxy…').start();
+      const spinner = animate.spinner('Removing system proxy…').start();
 
       try {
         platform.resetSystemProxy();

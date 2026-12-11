@@ -3,36 +3,56 @@
 /**
  * Killswitch and split tunneling for the desktop app.
  *
- * The gateway is a local SOCKS endpoint, so "nothing leaks" means: Windows
- * Firewall blocks every outbound packet except loopback, the LAN, DNS and the
+ * The gateway is a local SOCKS endpoint, so "nothing leaks" means the OS
+ * firewall blocks every outbound packet except loopback, the LAN, DNS and the
  * programs that carry the tunnel. Split tunneling is expressed in two ways:
  *   - apps get a firewall exception, so they keep going out directly
  *   - websites get a PAC file, so the system proxy routes only the chosen
  *     sites through the tunnel (or everything except them)
  *
- * Firewall changes need administrator rights, so each change runs once in an
- * elevated PowerShell helper and reports through a small result file.
+ * The killswitch follows the system-wide routing choice: with system-wide on it
+ * blocks the whole machine, and with it off it only blocks the selected apps,
+ * so the rest of the desktop keeps its normal connection.
+ *
+ * Windows uses Windows Firewall and the Internet Settings registry keys.
+ * Linux uses nftables through pkexec and the GNOME proxy settings. The PAC
+ * script itself is shared, so a site list behaves the same on both.
  */
 
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
-const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+
+const pac = require('./pac');
+const pacServer = require('./pac-server');
+const linux = require('./protection-linux');
 
 const RULE_GROUP = 'iprotate killswitch';
 const INTERNET_SETTINGS =
   'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
 const PROFILES = ['domainprofile', 'privateprofile', 'publicprofile'];
-const PAC_PORTS = [38999, 39000, 39001, 39002, 39003];
 
-let pacServer = null;
-let pacPort = null;
-let pacBody = '';
 let activeCache = { at: 0, value: null };
 
 function isWindows() {
   return process.platform === 'win32';
+}
+
+function isLinux() {
+  return process.platform === 'linux';
+}
+
+/** Platforms where the protection features can run at all. */
+function supported() {
+  return isWindows() || isLinux();
+}
+
+/** Extra capability probe: on Linux this checks nftables, pkexec and cgroups. */
+function isAvailable() {
+  if (isWindows()) return true;
+  if (isLinux()) return linux.isAvailable();
+  return false;
 }
 
 function run(command, args) {
@@ -45,6 +65,7 @@ function run(command, args) {
 }
 
 function isAdmin() {
+  if (isLinux()) return linux.isAdmin();
   if (!isWindows()) return false;
   return run('net', ['session']).ok;
 }
@@ -79,104 +100,30 @@ function regGet(name) {
 
 /* ---------------------------------------------------------------- pac */
 
-/**
- * Reduce a site the user typed to a bare host: "https://Example.com/x" and
- * "*.example.com" both become "example.com".
- */
-function cleanSite(site) {
-  let value = String(site || '').trim().toLowerCase();
-  if (!value) return '';
-
-  value = value.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
-  value = value.replace(/[/?#].*$/, '');
-  value = value.replace(/:\d+$/, '');
-  value = value.replace(/^\*?\./, '');
-  value = value.replace(/[^a-z0-9.*_-]/g, '');
-
-  return value === '*' ? '' : value;
-}
-
-function buildPac({ port, mode, sites }) {
-  const proxy = `SOCKS5 127.0.0.1:${port}`;
-  const matched = mode === 'include' ? proxy : 'DIRECT';
-  const fallback = mode === 'include' ? 'DIRECT' : proxy;
-
-  const hosts = (sites || []).map(cleanSite).filter(Boolean);
-  const rules = hosts.map(
-    host =>
-      `  if (host === ${JSON.stringify(host)} || shExpMatch(host, ${JSON.stringify(
-        `*.${host}`
-      )})) return ${JSON.stringify(matched)};`
-  );
-
-  return [
-    '// iprotate split tunneling - generated automatically, edits are lost',
-    'function FindProxyForURL(url, host) {',
-    "  if (host === 'localhost' || isPlainHostName(host)) return 'DIRECT';",
-    "  if (shExpMatch(host, '127.*') || shExpMatch(host, '10.*') || shExpMatch(host, '192.168.*') || shExpMatch(host, '172.1[6-9].*') || shExpMatch(host, '172.2[0-9].*') || shExpMatch(host, '172.3[01].*')) return 'DIRECT';",
-    "  if (/(^|\\.)(local|lan|internal)$/.test(host)) return 'DIRECT';",
-    ...rules,
-    `  return '${fallback}';`,
-    '}',
-    '',
-  ].join('\n');
-}
-
-async function ensurePacServer() {
-  if (pacServer && pacPort) return pacPort;
-
-  for (const port of PAC_PORTS) {
-    const started = await new Promise(resolve => {
-      const server = http.createServer((_request, response) => {
-        response.writeHead(200, {
-          'content-type': 'application/x-ns-proxy-autoconfig',
-          'cache-control': 'no-store',
-        });
-        response.end(pacBody);
-      });
-
-      server.once('error', () => {
-        try {
-          server.close();
-        } catch {
-          /* it never listened */
-        }
-        resolve(null);
-      });
-
-      server.listen(port, '127.0.0.1', () => resolve(server));
-    });
-
-    if (started) {
-      pacServer = started;
-      pacPort = port;
-      return port;
-    }
-  }
-
-  return null;
-}
+const { cleanSite, buildPac, PAC_PORTS } = pac;
 
 function readAutoconfig() {
+  if (isLinux()) return linux.readAutoconfig();
   if (!isWindows()) return null;
   return regGet('AutoConfigURL');
 }
 
 /**
- * Point Windows at our PAC file instead of a single proxy endpoint.
+ * Point the OS at our PAC file instead of a single proxy endpoint.
  * Returns the url the system will fetch.
  */
-async function applyProxyAutoconfig({ port, mode, sites }) {
-  if (!isWindows()) return { ok: false, error: 'Split tunneling needs Windows.' };
+async function applyProxyAutoconfig(options) {
+  if (isLinux()) return linux.applyProxyAutoconfig(options);
+  if (!isWindows()) return { ok: false, error: 'Split tunneling needs Windows or Linux.' };
 
-  pacBody = buildPac({ port, mode, sites });
+  const { port, mode, sites } = options;
 
-  const listen = await ensurePacServer();
+  const listen = await pacServer.serve(buildPac({ port, mode, sites }));
   if (!listen) {
     return { ok: false, error: 'Could not start the local split-tunnel config server.' };
   }
 
-  const url = `http://127.0.0.1:${listen}/iprotate.pac`;
+  const url = pacServer.url();
 
   if (!regSet('ProxyEnable', 'REG_DWORD', '0')) {
     return { ok: false, error: 'Could not write the Windows proxy settings.' };
@@ -194,20 +141,24 @@ async function applyProxyAutoconfig({ port, mode, sites }) {
 }
 
 function clearProxyAutoconfig() {
+  if (isLinux()) return linux.clearProxyAutoconfig();
   if (!isWindows()) return { ok: true };
 
   regDelete('AutoConfigURL');
-  if (pacServer) {
-    try {
-      pacServer.close();
-    } catch {
-      /* already closed */
-    }
-    pacServer = null;
-    pacPort = null;
-  }
+  pacServer.close();
 
   return { ok: true };
+}
+
+/** Put back the PAC URL (or none) that existed before this session. */
+function restoreAutoconfig(url) {
+  if (isLinux()) return linux.restoreAutoconfig(url);
+  if (!isWindows()) return { ok: false, error: 'Nothing to restore on this platform.' };
+
+  if (!url) return regDelete('AutoConfigURL') ? { ok: true } : { ok: false, error: 'Could not clear the proxy autoconfig.' };
+  return regSet('AutoConfigURL', 'REG_SZ', url)
+    ? { ok: true }
+    : { ok: false, error: 'Could not restore the proxy autoconfig.' };
 }
 
 /* ------------------------------------------------------------ firewall */
@@ -283,14 +234,16 @@ function allowRule(name, extra) {
   return `netsh advfirewall firewall add rule name="iprotate killswitch ${name}" dir=out action=allow ${extra} group="${RULE_GROUP}" enable=yes profile=any | Out-Null`;
 }
 
-function enableKillswitch({ restoreFile, programs }) {
-  if (!isWindows()) return { ok: false, error: 'The killswitch is only available on Windows.' };
+function blockRule(name, program) {
+  return `netsh advfirewall firewall add rule name="iprotate killswitch ${name}" dir=out action=block program="${program}" group="${RULE_GROUP}" enable=yes profile=any | Out-Null`;
+}
 
-  const allowed = [
-    ...new Set((programs || []).filter(item => typeof item === 'string' && item.trim())),
-  ];
+const RESET_POLICY =
+  "foreach ($p in @('domainprofile','privateprofile','publicprofile')) { netsh advfirewall set $p firewallpolicy blockinbound,allowoutbound | Out-Null }";
 
-  const lines = [
+/** Save the current inbound/outbound policy once, so disarming can undo it. */
+function saveProfileLines(restoreFile) {
+  return [
     `if (-not (Test-Path ${ps(restoreFile)})) {`,
     '  $profiles = [ordered]@{}',
     `  foreach ($p in @(${PROFILES.map(ps).join(', ')})) {`,
@@ -302,42 +255,88 @@ function enableKillswitch({ restoreFile, programs }) {
       restoreFile
     )} -Encoding UTF8 }`,
     '}',
-    `netsh advfirewall firewall delete rule name=all group=${ps(RULE_GROUP)} | Out-Null`,
-    allowRule('loopback', 'remoteip=127.0.0.1'),
-    allowRule('loopback6', 'remoteip=::1'),
-    allowRule('lan', 'remoteip=LocalSubnet'),
-    allowRule('dns-udp', 'protocol=UDP remoteport=53'),
-    allowRule('dns-tcp', 'protocol=TCP remoteport=53'),
-    ...allowed.map(
-      (program, index) =>
-        `netsh advfirewall firewall add rule name="iprotate killswitch app ${
-          index + 1
-        }" dir=out action=allow program="${program}" group="${RULE_GROUP}" enable=yes profile=any | Out-Null`
-    ),
-    "foreach ($p in @('domainprofile', 'privateprofile', 'publicprofile')) { netsh advfirewall set $p firewallpolicy blockinbound,blockoutbound | Out-Null }",
   ];
+}
+
+function restoreProfileLines(restoreFile) {
+  return [
+    `if (Test-Path ${ps(restoreFile)}) {`,
+    `  $saved = Get-Content ${ps(restoreFile)} -Raw | ConvertFrom-Json`,
+    '  $count = 0',
+    '  foreach ($prop in $saved.PSObject.Properties) { netsh advfirewall set $($prop.Name) firewallpolicy $($prop.Value) | Out-Null; $count++ }',
+    `  if ($count -eq 0) { ${RESET_POLICY} }`,
+    `  Remove-Item ${ps(restoreFile)} -Force -ErrorAction SilentlyContinue`,
+    '}',
+  ];
+}
+
+/**
+ * The PowerShell body for the Windows killswitch. Pure, so the two scopes can
+ * be tested without touching a firewall.
+ *
+ * - system-wide: every profile blocks outbound; the tunnel programs are the
+ *   only exceptions.
+ * - per app (system-wide routing off): any leftover system-wide block is
+ *   lifted, then only the selected programs get a block rule, so the rest of
+ *   the machine keeps working. Windows Firewall does not filter loopback, so
+ *   the app can still reach the local SOCKS tunnel.
+ */
+function windowsKillswitchLines({ restoreFile, programs = [], apps = [], systemWide = true }) {
+  const allowed = [
+    ...new Set((programs || []).filter(item => typeof item === 'string' && item.trim())),
+  ];
+  const blocked = [
+    ...new Set((apps || []).filter(item => typeof item === 'string' && item.trim())),
+  ];
+
+  const lines = [];
+  if (systemWide === false) {
+    // Undo a previous system-wide arm, then remember the unchanged policy so a
+    // later disarm has something harmless to restore.
+    lines.push(...restoreProfileLines(restoreFile), ...saveProfileLines(restoreFile));
+  } else {
+    lines.push(...saveProfileLines(restoreFile));
+  }
+
+  lines.push(`netsh advfirewall firewall delete rule name=all group=${ps(RULE_GROUP)} | Out-Null`);
+
+  if (systemWide === false) {
+    lines.push(...blocked.map((program, index) => blockRule(`app ${index + 1}`, program)));
+  } else {
+    lines.push(
+      allowRule('loopback', 'remoteip=127.0.0.1'),
+      allowRule('loopback6', 'remoteip=::1'),
+      allowRule('lan', 'remoteip=LocalSubnet'),
+      allowRule('dns-udp', 'protocol=UDP remoteport=53'),
+      allowRule('dns-tcp', 'protocol=TCP remoteport=53'),
+      ...allowed.map(
+        (program, index) =>
+          `netsh advfirewall firewall add rule name="iprotate killswitch app ${
+            index + 1
+          }" dir=out action=allow program="${program}" group="${RULE_GROUP}" enable=yes profile=any | Out-Null`
+      ),
+      "foreach ($p in @('domainprofile', 'privateprofile', 'publicprofile')) { netsh advfirewall set $p firewallpolicy blockinbound,blockoutbound | Out-Null }"
+    );
+  }
+
+  return lines;
+}
+
+function enableWindowsKillswitch({ restoreFile, programs, apps, systemWide }) {
+  const lines = windowsKillswitchLines({ restoreFile, programs, apps, systemWide });
 
   const result = elevate(lines, 'killswitch-on');
   activeCache = { at: Date.now(), value: result.ok ? true : null };
   return result;
 }
 
-function disableKillswitch({ restoreFile }) {
-  if (!isWindows()) return { ok: false, error: 'The killswitch is only available on Windows.' };
-
-  const resetPolicy =
-    "foreach ($p in @('domainprofile','privateprofile','publicprofile')) { netsh advfirewall set $p firewallpolicy blockinbound,allowoutbound | Out-Null }";
-
+function disableWindowsKillswitch({ restoreFile }) {
   const lines = [
     `netsh advfirewall firewall delete rule name=all group=${ps(RULE_GROUP)} | Out-Null`,
     `if (Test-Path ${ps(restoreFile)}) {`,
-    `  $saved = Get-Content ${ps(restoreFile)} -Raw | ConvertFrom-Json`,
-    '  $count = 0',
-    '  foreach ($prop in $saved.PSObject.Properties) { netsh advfirewall set $($prop.Name) firewallpolicy $($prop.Value) | Out-Null; $count++ }',
-    `  if ($count -eq 0) { ${resetPolicy} }`,
-    `  Remove-Item ${ps(restoreFile)} -Force -ErrorAction SilentlyContinue`,
+    ...restoreProfileLines(restoreFile).slice(1, -1),
     '} else {',
-    `  ${resetPolicy}`,
+    `  ${RESET_POLICY}`,
     '}',
   ];
 
@@ -346,11 +345,27 @@ function disableKillswitch({ restoreFile }) {
   return result;
 }
 
+function enableKillswitch(options = {}) {
+  if (isLinux()) return linux.enableKillswitch(options);
+  if (!isWindows()) return { ok: false, error: 'The killswitch needs Windows or Linux.' };
+
+  return enableWindowsKillswitch(options);
+}
+
+function disableKillswitch(options = {}) {
+  if (isLinux()) return linux.disableKillswitch();
+  if (!isWindows()) return { ok: false, error: 'The killswitch needs Windows or Linux.' };
+
+  return disableWindowsKillswitch(options);
+}
+
 /**
  * Best-effort check that our block rules are present. `null` means the answer
- * is unknown (netsh could not be queried), so callers fall back to intent.
+ * is unknown (the firewall could not be queried), so callers fall back to the
+ * saved intent.
  */
 function killswitchActive() {
+  if (isLinux()) return linux.killswitchActive();
   if (!isWindows()) return false;
   if (Date.now() - activeCache.at < 30_000) return activeCache.value;
 
@@ -370,15 +385,54 @@ function killswitchActive() {
   return activeCache.value;
 }
 
+/* ------------------------------------------------------- split by app */
+
+/**
+ * Start an app outside the tunnel. Linux has no executable-path firewall
+ * match, so the app is put in its own cgroup that the ruleset allows.
+ * Windows allows the program path directly and needs no launch.
+ */
+function launchOutsideTunnel(program, options = {}) {
+  if (isLinux()) return linux.launchOutsideTunnel(program, options);
+
+  return {
+    ok: false,
+    error: isWindows()
+      ? 'On Windows the app is allowed directly; nothing to launch.'
+      : 'Launching outside the tunnel is only needed on Linux.',
+  };
+}
+
+function listBypassCgroups(unitsFile) {
+  return isLinux() ? linux.listBypassCgroups(unitsFile) : [];
+}
+
+/**
+ * Cgroups of running processes that must keep network access (Tor).
+ * See protection-linux.js: without this, arming the killswitch cuts the tunnel.
+ */
+function listPidCgroups(pids) {
+  return isLinux() ? linux.listPidCgroups(pids) : [];
+}
+
 module.exports = {
   isWindows,
+  isLinux,
+  supported,
+  isAvailable,
   isAdmin,
   cleanSite,
   buildPac,
+  PAC_PORTS,
   readAutoconfig,
   applyProxyAutoconfig,
   clearProxyAutoconfig,
+  restoreAutoconfig,
+  windowsKillswitchLines,
   enableKillswitch,
   disableKillswitch,
   killswitchActive,
+  launchOutsideTunnel,
+  listBypassCgroups,
+  listPidCgroups,
 };

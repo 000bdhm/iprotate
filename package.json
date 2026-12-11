@@ -1,7 +1,7 @@
 {
   "name": "iprotate",
   "version": "1.1.0",
-  "description": "Rotate your outbound IP through Tor or your own proxy pool, straight from a Windows terminal.",
+  "description": "Rotate your outbound IP through Tor or your own proxy pool, straight from your terminal on Windows or Linux.",
   "license": "MIT",
   "author": "000bdhm",
   "homepage": "https://github.com/000bdhm/iprotate#readme",
@@ -12,7 +12,15 @@
   "bugs": {
     "url": "https://github.com/000bdhm/iprotate/issues"
   },
-  "keywords": ["tor", "proxy", "socks5", "ip-rotation", "windows", "cli"],
+  "keywords": [
+    "tor",
+    "proxy",
+    "socks5",
+    "ip-rotation",
+    "windows",
+    "linux",
+    "cli"
+  ],
   "bin": {
     "iprotate": "bin/iprotate.js"
   },
@@ -33,7 +41,6 @@
     "commander": "^12.1.0",
     "https-proxy-agent": "^7.0.4",
     "node-fetch": "^2.7.0",
-    "ora": "^5.4.1",
     "socks-proxy-agent": "^8.0.4"
   },
   "engines": {

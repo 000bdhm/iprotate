@@ -1,6 +1,6 @@
 'use strict';
 
-const ora = require('ora');
+const animate = require('../animate');
 const { Config } = require('../config');
 const { CURRENT_VERSION } = require('../version');
 const { checkForUpdates } = require('../update-checker');
@@ -35,7 +35,7 @@ module.exports = program => {
 
       switch (action) {
         case 'check': {
-          const spinner = ora('Checking for updates…').start();
+          const spinner = animate.spinner('Checking for updates…').start();
           const info = await checkForUpdates(config, { force: true });
           spinner.stop();
 

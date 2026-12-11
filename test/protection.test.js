@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { buildPac, cleanSite } = require('../desktop/src/main/protection');
+const { buildPac, cleanSite, windowsKillswitchLines } = require('../desktop/src/main/protection');
 
 test('cleanSite reduces whatever the user typed to a bare host', () => {
   assert.equal(cleanSite('https://Example.com/path?q=1'), 'example.com');
@@ -42,4 +42,30 @@ test('site names cannot break out of the generated script', () => {
 
   assert.doesNotMatch(pac, /alert\(1\)/);
   assert.equal(cleanSite('evil"; alert(1); "'), 'evilalert1');
+});
+
+test('the system-wide Windows killswitch blocks every profile', () => {
+  const script = windowsKillswitchLines({
+    restoreFile: 'restore.json',
+    programs: ['C:\\iprotate.exe'],
+    systemWide: true,
+  }).join('\n');
+
+  assert.match(script, /firewallpolicy blockinbound,blockoutbound/);
+  assert.match(script, /action=allow program="C:\\iprotate\.exe"/);
+});
+
+test('with system-wide off the Windows killswitch only blocks the selected apps', () => {
+  const script = windowsKillswitchLines({
+    restoreFile: 'restore.json',
+    programs: ['C:\\iprotate.exe'],
+    apps: ['C:\\Browser\\browser.exe'],
+    systemWide: false,
+  }).join('\n');
+
+  assert.match(script, /action=block program="C:\\Browser\\browser\.exe"/);
+  assert.doesNotMatch(script, /action=allow program="C:\\Browser\\browser\.exe"/);
+  assert.doesNotMatch(script, /firewallpolicy blockinbound,blockoutbound/);
+  // A previous system-wide arm must be lifted first.
+  assert.match(script, /Test-Path 'restore\.json'/);
 });

@@ -25,6 +25,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The killswitch no longer blocks the whole machine when system-wide routing is off.
+  It now blocks only the apps listed under Apps, on Windows with per-program firewall
+  rules and on Linux through their cgroup, so the rest of the desktop keeps working.
+  Toggling system-wide while the killswitch is armed re-applies the new scope.
 - Activity showed "No rotation yet" in an undefined colour.
 - Crash recovery restores the system proxy through `applySystemProxy`/`resetSystemProxy`.
   It previously called `platform.setSystemProxy`, which `src/platform.js` does not export,

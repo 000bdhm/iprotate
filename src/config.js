@@ -70,17 +70,11 @@ function migrateConfig(data) {
     data.configVersion = 1;
   }
 
-  if (data.configVersion === 1) {
-    // Ensure new keys exist with defaults
-    if (data.autoStart === undefined) data.autoStart = DEFAULTS.autoStart;
-    if (data.closeToTray === undefined) data.closeToTray = DEFAULTS.closeToTray;
-    if (!data.shortcuts) data.shortcuts = { ...DEFAULTS.shortcuts };
-    if (!data.proxyTestResults) data.proxyTestResults = { ...DEFAULTS.proxyTestResults };
-  } else if (data.configVersion === 2) {
-    // Future migration from v2 to v3, etc.
-    if (data.autoStart !== undefined) data.autoStart = data.autoStart;
-    if (data.closeToTray !== undefined) data.closeToTray = data.closeToTray;
-  }
+  // Fill any keys an older release's config did not have yet.
+  if (data.autoStart === undefined) data.autoStart = DEFAULTS.autoStart;
+  if (data.closeToTray === undefined) data.closeToTray = DEFAULTS.closeToTray;
+  if (!data.shortcuts) data.shortcuts = { ...DEFAULTS.shortcuts };
+  if (!data.proxyTestResults) data.proxyTestResults = { ...DEFAULTS.proxyTestResults };
 
   return data;
 }

@@ -1,10 +1,10 @@
 'use strict';
 
 const { execFile } = require('node:child_process');
-const ora = require('ora');
+const animate = require('./animate');
 const ui = require('./ui');
 const { checkIp, formatCountryCode } = require('./network');
-const { isWindows } = require('./platform');
+const { isWindows, supportsSystemProxy } = require('./platform');
 
 const MAX_IP_CHECK_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 5_000;
@@ -37,7 +37,10 @@ class Rotator {
     verify = false,
     leakCheck = true,
     autoOff = true,
-    createSpinner = text => ora(text),
+    // The default spinner picks its own verb ("Hopping…") and shows the step
+    // text as detail, so the initial text is ignored.
+    createSpinner = () => animate.spinner({ verb: true }),
+    createWaiter = text => animate.waiter(text),
   }) {
     this.interval = interval;
     this.proxyManager = proxyManager;
@@ -47,6 +50,9 @@ class Rotator {
     this.leakCheck = leakCheck;
     this.autoOff = autoOff;
     this.createSpinner = createSpinner;
+    this.createWaiter = createWaiter;
+    this.currentSpinner = null;
+    this.waiter = null;
 
     this.running = false;
     this.timer = null;
@@ -88,11 +94,15 @@ class Rotator {
   async tick() {
     if (!this.running) return;
 
+    this.stopWaiting();
+
     try {
       await this.rotate();
     } finally {
       if (this.running) {
-        this.timer = setTimeout(() => this.tick(), this.retryDelay());
+        const delay = this.retryDelay();
+        this.timer = setTimeout(() => this.tick(), delay);
+        this.startWaiting(delay);
         // Keep the process alive between ticks even when stdin is not a TTY
         // (e.g. running under a service manager or with redirected input).
         this.timer.ref?.();
@@ -100,8 +110,27 @@ class Rotator {
     }
   }
 
+  /** Idle line: "✻ Next rotation in 42s (ctrl+c to stop)". Replaced by the next spinner. */
+  startWaiting(delay) {
+    this.stopWaiting();
+
+    const until = Date.now() + delay;
+    const label = this.consecutiveFailures > 0 ? 'Retrying' : 'Next rotation';
+
+    this.waiter = this.createWaiter(() => `${label} in ${animate.formatDuration(until - Date.now())}`);
+    this.waiter.start();
+  }
+
+  stopWaiting() {
+    if (!this.waiter) return;
+
+    this.waiter.stop();
+    this.waiter = null;
+  }
+
   async rotate() {
     const spinner = this.createSpinner('Rotating IP…').start();
+    this.currentSpinner = spinner;
 
     let proxy = null;
 
@@ -146,7 +175,7 @@ class Rotator {
       spinner.succeed(
         `#${this.rotationCount}  ${ui.style.accent(ipInfo.ip)}${country ? `  ${country}` : ''}`
       );
-      ui.muted(`${proxy}${ipInfo.country ? `  ·  ${ipInfo.country}` : ''}${ipInfo.org ? `  ·  ${ipInfo.org}` : ''}`);
+      ui.sub(`${proxy}${ipInfo.country ? `  ·  ${ipInfo.country}` : ''}${ipInfo.org ? `  ·  ${ipInfo.org}` : ''}`);
 
       this.record({ event: 'rotation', ...ipInfo, proxy, rotation: this.rotationCount });
 
@@ -287,6 +316,8 @@ class Rotator {
     if (!this.running) return;
 
     this.running = false;
+    this.stopWaiting();
+    if (this.currentSpinner && typeof this.currentSpinner.stop === 'function') this.currentSpinner.stop();
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -307,7 +338,7 @@ class Rotator {
    * Never leave the machine pointed at a proxy that is about to disappear.
    */
   restoreNetwork() {
-    if (!this.autoOff || !isWindows()) return;
+    if (!this.autoOff || !supportsSystemProxy()) return;
 
     try {
       require('./platform').resetSystemProxy();

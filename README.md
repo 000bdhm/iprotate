@@ -1,12 +1,12 @@
 # iprotate
 
-> Rotate your outbound IP through Tor or your own proxy pool, straight from a Windows terminal.
+> Rotate your outbound IP through Tor or your own proxy pool, straight from your terminal.
 
 [![CI](https://github.com/000bdhm/iprotate/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/000bdhm/iprotate/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/github/package-json/v/000bdhm/iprotate)](https://github.com/000bdhm/iprotate/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Node](https://img.shields.io/badge/node-%3E%3D18-brightgreen)
-![Platform](https://img.shields.io/badge/platform-Windows-0078D6)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6)
 
 `iprotate` keeps a pool of proxies, hands them out in round-robin order on an interval,
 verifies that traffic really exits through them, and reports the address and country each
@@ -54,10 +54,10 @@ system-wide, and always restore a direct connection when it exits.
 
 | Requirement | Details |
 | --- | --- |
-| OS | Windows 10 or newer. The CLI and tests run elsewhere; Tor and system-proxy features are Windows-only. |
+| OS | Windows 10 or newer, or a Linux desktop. |
 | Runtime | Node.js 18 or newer. |
-| Tor | Bundled by the installer, or an existing `tor.exe`. |
-| Optional | `curl.exe` (bundled with Windows 10 1803+) for the leak check. |
+| Tor | Bundled by the Windows installer, an existing `tor.exe`, or the system `tor` on Linux. |
+| Optional | `curl` for the leak check; `gsettings` (GNOME) for system-wide routing on Linux. |
 
 ## Installation
 
@@ -70,6 +70,28 @@ scripts\setup.bat
 Checks for Node.js (installing it when missing), installs dependencies, and puts
 `tor.exe` in `.tor-bin\`. A transcript is written to `setup.log`. If PowerShell is
 preferred, `scripts\setup.ps1` is equivalent.
+
+### Linux
+
+Install Node.js 18 or newer and Tor:
+
+```bash
+sudo apt install tor        # or your distribution's package
+```
+
+Then clone, install and link the CLI:
+
+```bash
+git clone https://github.com/000bdhm/iprotate.git
+cd iprotate
+npm ci --omit=dev
+npm link
+```
+
+`iprotate start` uses the system `tor` when `.tor-bin/tor` is absent. `iprotate proxy-on`
+changes the GNOME proxy settings; other desktops need `http_proxy`, `https_proxy` and
+`all_proxy` set by hand. The desktop app builds on Linux with `npm --prefix desktop run
+dist:linux`.
 
 ### Manual install
 
@@ -123,11 +145,16 @@ iprotate stop
 ## Desktop app
 
 A black-and-white Electron app in `desktop/` drives the same CLI: start/stop rotation,
-the proxy pool, Tor, the Windows system proxy, an activity log and a map of the IPs you have
+the proxy pool, Tor, the system proxy, an activity log and a map of the IPs you have
 been assigned. It reads and writes the same `~/.iprotate` files as the CLI. Global shortcuts
 work while it is hidden in the tray: `Alt+R` starts/stops rotation, `Alt+K` toggles the
 killswitch, and both can be changed under Settings → Shortcuts. The interface ships in
 English and Turkish; pick one under Settings → Appearance.
+
+The killswitch follows the system-wide routing choice. With system-wide on it blocks
+the whole machine; with it off it only blocks the apps listed under Apps, so the rest
+of the desktop keeps its normal connection. On Linux those apps must be started from
+iprotate, because nftables matches their process group rather than their path.
 
 ```bash
 npm run gui        # from the repo root, or:
@@ -155,6 +182,31 @@ The same installer is built on GitHub: run the **Desktop** workflow from the
 Actions tab (or push a `v*` tag) and download `iprotate-windows-installer` from the
 finished run.
 
+### Linux package
+
+```bash
+cd desktop
+npm run dist:linux   # AppImage and .deb in desktop/dist/
+```
+
+Install Tor first (`sudo apt install tor`); the Linux build uses the system `tor`.
+
+Linking Linux and Windows behave the same, with three differences that cannot be
+removed:
+
+- The killswitch uses nftables through a `pkexec` prompt. It needs `nftables`, polkit
+  and cgroup v2. The `.deb` installs a polkit policy so the prompt explains itself;
+  the AppImage falls back to the generic prompt.
+- Split tunneling by app needs a launch from iprotate (the play button next to the
+  app). Linux firewalls match a process group, not a program path, so the app must be
+  started inside the scope the ruleset allows. When the killswitch is armed, starting
+  an app applies the rules again so the new scope is allowed.
+- The ruleset keeps the Tor process's own traffic open. Without that, arming the
+  killswitch would block Tor's relay connections and the tunnel would die.
+- Split tunneling by site writes the GNOME proxy setting. Only apps that follow it
+  use the PAC file; other desktops need `http_proxy`, `https_proxy` and `all_proxy`
+  set by hand.
+
 ## Commands
 
 ### Rotation
@@ -181,7 +233,7 @@ finished run.
 | --- | --- |
 | `iprotate tor start\|stop\|restart\|status` | Manage the bundled Tor process |
 
-### System proxy (Windows)
+### System proxy (Windows and Linux)
 
 | Command | Description |
 | --- | --- |
@@ -299,7 +351,7 @@ bin/iprotate.js
                │     ├── src/proxy-manager.js ... pool, rotation order, failure tracking
                │     └── src/network.js ....... agents, IP echo services, geo lookup
                ├── src/tor.js ........... bundled tor.exe lifecycle
-               ├── src/platform.js ...... Windows proxy/registry handling
+               ├── src/platform.js ...... system proxy (Windows registry, GNOME)
                ├── src/config.js ........ persisted settings (atomic writes)
                └── src/ui.js ............ panels, tables, message styles
 ```

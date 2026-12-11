@@ -1,6 +1,6 @@
 'use strict';
 
-const ora = require('ora');
+const animate = require('../animate');
 const { Config } = require('../config');
 const tor = require('../tor');
 const ui = require('../ui');
@@ -23,7 +23,7 @@ function reportStatus(port) {
 }
 
 async function startTor(port) {
-  const spinner = ora('Starting Tor…').start();
+  const spinner = animate.spinner('Starting Tor…').start();
 
   try {
     const result = await tor.start(port, {
@@ -58,7 +58,7 @@ function stopTor(port) {
 module.exports = program => {
   program
     .command('tor')
-    .description('Manage the bundled Tor process')
+    .description('Manage the Tor process (bundled or system)')
     .argument('[action]', 'start | stop | restart | status', 'status')
     .action(async action => {
       const port = Number(new Config().get('torPort', 9050));

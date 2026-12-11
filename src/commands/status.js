@@ -47,7 +47,7 @@ module.exports = program => {
       rows.push(['Pool size', `${config.get('proxies', []).length} saved`]);
       rows.push(['Interval', `${config.get('interval', 120)}s`]);
 
-      const torStatus = process.platform === 'win32' ? tor.status(config.get('torPort', 9050)) : null;
+      const torStatus = tor.status(config.get('torPort', 9050));
       if (torStatus) {
         rows.push([
           'Tor',

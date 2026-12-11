@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('iprotate', {
   pickApps: () => ipcRenderer.invoke('protection:pick-apps'),
   listApps: () => ipcRenderer.invoke('protection:list-apps'),
   resolveApps: files => ipcRenderer.invoke('protection:resolve-apps', files),
+  launchApp: program => ipcRenderer.invoke('protection:launch-app', program),
   // A dropped File only exposes its real path through webUtils.
   pathForFile: file => {
     try {

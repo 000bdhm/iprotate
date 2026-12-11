@@ -14,6 +14,8 @@
     "typecheck": "tsc --noEmit",
     "pack": "electron-vite build && electron-builder --win --dir",
     "dist": "electron-vite build && electron-builder --win",
+    "pack:linux": "electron-vite build && electron-builder --linux --dir",
+    "dist:linux": "electron-vite build && electron-builder --linux",
     "prepack": "node scripts/check-release.mjs",
     "predist": "node scripts/check-release.mjs"
   },
@@ -48,6 +50,7 @@
     "files": [
       "out/**/*",
       "resources/icon.png",
+      "resources/*.policy",
       "package.json"
     ],
     "extraResources": [
@@ -98,6 +101,17 @@
         }
       ],
       "icon": "resources/icon.png"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Network",
+      "icon": "resources/icon.png"
+    },
+    "deb": {
+      "afterInstall": "build/after-install.sh"
     },
     "nsis": {
       "oneClick": false,

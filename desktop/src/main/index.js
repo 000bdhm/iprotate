@@ -1,7 +1,7 @@
 'use strict';
 
-const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, shell, Tray, Menu, globalShortcut } = require('electron');
-const { execFile, spawn, spawnSync } = require('node:child_process');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, Notification, shell, Tray, Menu, globalShortcut } = require('electron');
+const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -17,7 +17,7 @@ const repoRequire = createRequire(path.join(ROOT, 'package.json'));
 const { Config } = repoRequire('./src/config.js');
 const tor = repoRequire('./src/tor.js');
 const platform = repoRequire('./src/platform.js');
-const { checkIp, formatCountryCode } = repoRequire('./src/network.js');
+const { checkIp, formatCountryCode, createAgent } = repoRequire('./src/network.js');
 const { ProxyManager, normalizeProxyUrl } = repoRequire('./src/proxy-manager.js');
 const { CURRENT_VERSION } = repoRequire('./src/version.js');
 const updateChecker = repoRequire('./src/update-checker.js');
@@ -25,11 +25,6 @@ const protection = require('./protection');
 const appsLib = require('./apps');
 
 const nodeFetch = repoRequire('node-fetch');
-const { HttpsProxyAgent } = repoRequire('https-proxy-agent');
-const { SocksProxyAgent } = repoRequire('socks-proxy-agent');
-
-const INTERNET_SETTINGS =
-  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
 
 // The renderer owns the choice; the tray is the one native surface that needs it.
 const TRAY_LABELS = {
@@ -91,7 +86,14 @@ if (recovery.restoreError) {
   // machine left on a dead proxy looks like a network outage.
   console.error(`[iprotate] Could not restore the system proxy after an unclean exit: ${recovery.restoreError}`);
 }
-saveProxyStateOnStart({ fs, platform, readSystemProxy, markerPath: RUNNING_MARKER, backupPath: PROXY_BACKUP_FILE });
+saveProxyStateOnStart({
+  fs,
+  platform,
+  readSystemProxy,
+  readAutoconfig: () => protection.readAutoconfig(),
+  markerPath: RUNNING_MARKER,
+  backupPath: PROXY_BACKUP_FILE,
+});
 
 /**
  * Save original proxy settings and marker on first successful launch.
@@ -355,11 +357,7 @@ async function measureSpeed(force = false) {
 
 async function runSpeedTest() {
   const route = activeRoute();
-  const agent = route.url
-    ? route.url.startsWith('socks')
-      ? new SocksProxyAgent(route.url)
-      : new HttpsProxyAgent(route.url)
-    : undefined;
+  const agent = createAgent(route.url);
 
   const started = Date.now();
   let firstByteAt = 0;
@@ -430,10 +428,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 let speedWatch = null;
 
 function speedAgent(route) {
-  if (!route.url) return undefined;
-  return route.url.startsWith('socks')
-    ? new SocksProxyAgent(route.url)
-    : new HttpsProxyAgent(route.url);
+  return createAgent(route.url);
 }
 
 function stopSpeedWatch() {
@@ -540,20 +535,8 @@ function startSpeedWatch(sender) {
 /* --------------------------------------------------------- system proxy */
 
 function readSystemProxy() {
-  if (!platform.isWindows()) return { enabled: false, server: null, supported: false };
-
-  const read = name => {
-    const result = spawnSync('reg', ['query', INTERNET_SETTINGS, '/v', name], {
-      encoding: 'utf8',
-      windowsHide: true,
-    });
-    return result.status === 0 ? result.stdout : '';
-  };
-
-  const enabled = /0x1\b/.test(read('ProxyEnable'));
-  const server = (read('ProxyServer').match(/ProxyServer\s+REG_SZ\s+(.+)/) || [])[1];
-
-  return { enabled, server: server ? server.trim() : null, supported: true };
+  // src/platform.js reads the Windows registry and the GNOME settings.
+  return platform.readSystemProxy();
 }
 
 /* --------------------------------------------------------- state */
@@ -620,7 +603,7 @@ function buildState() {
     },
     tor: {
       ...tor.status(torPort),
-      installed: fs.existsSync(tor.TOR_EXE),
+      installed: tor.isInstalled(),
       progress: torProgress,
     },
     systemProxy: {
@@ -650,9 +633,10 @@ function tunnelPrograms() {
   const programs = [path.resolve(process.execPath)];
 
   try {
-    if (fs.existsSync(tor.TOR_EXE)) programs.push(tor.TOR_EXE);
+    const torBinary = tor.findTorBinary();
+    if (torBinary) programs.push(torBinary);
   } catch {
-    /* the bundled binary is optional */
+    /* the Tor binary is optional */
   }
 
   return programs;
@@ -676,8 +660,8 @@ function protectionState() {
   const detected = protection.killswitchActive();
 
   return {
-    supported: protection.isWindows(),
-    admin: protection.isWindows() && protection.isAdmin(),
+    supported: protection.supported(),
+    admin: protection.isAdmin(),
     killswitch: configured,
     active: detected === null ? configured : detected,
     splitTunnel: config.get('splitTunnel', false) === true,
@@ -688,8 +672,22 @@ function protectionState() {
   };
 }
 
+function bypassUnitsPath() {
+  return path.join(app.getPath('userData'), 'bypass-units.json');
+}
+
+/** The Tor pid, so the killswitch can keep Tor's own traffic flowing. */
+function torProcessIds() {
+  try {
+    const status = tor.status(Number(newConfig().get('torPort', 9050)));
+    return status && status.running && status.pid ? [status.pid] : [];
+  } catch {
+    return [];
+  }
+}
+
 async function setKillswitch(enabled) {
-  if (!protection.isWindows()) throw new Error('The killswitch is only available on Windows.');
+  if (!protection.supported()) throw new Error('The killswitch needs Windows or Linux.');
 
   const config = newConfig();
   const restoreFile = killswitchStatePath();
@@ -702,9 +700,24 @@ async function setKillswitch(enabled) {
   }
 
   const bypass = config.get('splitTunnel') === true ? splitApps(config) : [];
+  const systemWide = config.get('systemWide', true) === true;
+  const appCgroups = protection.listBypassCgroups(bypassUnitsPath());
+
   const result = protection.enableKillswitch({
     restoreFile,
+    systemWide,
+    // With system-wide routing on, the bypass apps are allowed out; with it
+    // off, those same apps are the only ones the killswitch blocks.
     programs: [...tunnelPrograms(), ...bypass],
+    apps: bypass,
+    port: Number(config.get('torPort', 9050)),
+    uid: typeof process.getuid === 'function' ? process.getuid() : null,
+    cgroups: [
+      ...appCgroups,
+      // Tor must reach its relays, or arming the killswitch kills the tunnel.
+      ...protection.listPidCgroups(torProcessIds()),
+    ],
+    appCgroups,
   });
 
   if (!result.ok) return result;
@@ -740,12 +753,20 @@ function shortcutMap() {
 }
 
 function notifyShortcut(message) {
+  const text = String(message);
+
   try {
-    if (appTray && !appTray.isDestroyed()) {
-      appTray.displayBalloon({ title: 'iprotate', content: String(message) });
+    if (process.platform === 'win32' && appTray && !appTray.isDestroyed()) {
+      appTray.displayBalloon({ title: 'iprotate', content: text });
+      return;
+    }
+
+    // Linux has no tray balloons; a normal notification covers it.
+    if (Notification.isSupported()) {
+      new Notification({ title: 'iprotate', body: text }).show();
     }
   } catch {
-    /* balloons are Windows-only and best-effort */
+    /* notices are best-effort */
   }
 }
 
@@ -905,7 +926,9 @@ function routeEndpoint(config) {
  * starts; turning the system proxy off in the app persists that choice.
  */
 async function applySystemWide() {
-  if (!platform.isWindows()) return { ok: false, error: 'System-wide routing is Windows-only.' };
+  if (!platform.supportsSystemProxy()) {
+    return { ok: false, error: 'System-wide routing needs Windows or a Linux desktop with gsettings.' };
+  }
 
   const config = newConfig();
   if (config.get('systemWide', true) !== true) return { ok: true, skipped: true };
@@ -927,7 +950,7 @@ async function applySystemWide() {
 
 /** Follow a new exit while rotation runs, so every app stays on it. */
 function syncSystemRoute() {
-  if (!platform.isWindows() || appliedSystemRoute === null) return;
+  if (!platform.supportsSystemProxy() || appliedSystemRoute === null) return;
 
   const config = newConfig();
   if (config.get('systemWide', true) !== true) return;
@@ -952,12 +975,28 @@ function appDeps() {
   return {
     fs,
     path,
-    readShortcut: file => shell.readShortcutLink(file).target,
+    pathDirs: String(process.env.PATH || '').split(path.delimiter).filter(Boolean),
+    readShortcut:
+      process.platform === 'win32'
+        ? file => shell.readShortcutLink(file).target
+        : undefined,
   };
 }
 
-/** Start Menu folders for all users and for this user. */
+/** Application folders for the installed list: Start Menu, or Linux desktops. */
 function startMenuDirs() {
+  if (process.platform === 'linux') {
+    const dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
+
+    return [
+      '/usr/share/applications',
+      '/usr/local/share/applications',
+      path.join(dataHome, 'applications'),
+      '/var/lib/flatpak/exports/share/applications',
+      path.join(dataHome, 'flatpak', 'exports', 'share', 'applications'),
+    ];
+  }
+
   const rel = path.join('Microsoft', 'Windows', 'Start Menu', 'Programs');
   return [process.env.ProgramData, process.env.APPDATA]
     .filter(Boolean)
@@ -966,7 +1005,13 @@ function startMenuDirs() {
 
 /** Everything the picker can offer: running apps and installed apps. */
 async function listApps() {
-  if (!platform.isWindows()) return { ok: false, error: 'Adding apps is Windows-only.' };
+  if (process.platform === 'linux') {
+    const installed = appsLib.scanDesktopDirs({ ...appDeps(), dirs: startMenuDirs() });
+    const running = appsLib.listRunningLinux({ fs, exclude: tunnelPrograms() });
+    return { ok: true, running, installed };
+  }
+
+  if (!platform.isWindows()) return { ok: false, error: 'Adding apps is not supported on this platform.' };
 
   const [running, installed] = await Promise.all([
     appsLib.listRunning(execFileAsync, { exclude: tunnelPrograms() }),
@@ -976,26 +1021,36 @@ async function listApps() {
   return { ok: true, running, installed };
 }
 
-/** Turn dropped files (.exe or .lnk) into program paths. */
+/** Turn dropped files (an .exe, .lnk or .desktop file) into program paths. */
 function resolveApps(files) {
-  if (!platform.isWindows()) return { ok: false, error: 'Adding apps is Windows-only.' };
   if (!Array.isArray(files)) return { ok: true, apps: [], skipped: 0 };
+
+  if (process.platform === 'linux') {
+    const { apps, skipped } = appsLib.resolveLinuxPrograms(files.slice(0, 200), appDeps());
+    return { ok: true, apps, skipped };
+  }
+
+  if (!platform.isWindows()) return { ok: false, error: 'Adding apps is not supported on this platform.' };
 
   const { apps, skipped } = appsLib.resolvePrograms(files.slice(0, 200), appDeps());
   return { ok: true, apps, skipped };
 }
 
-/** Ask Windows for the programs to let out of the tunnel. */
+/** Ask the desktop for the programs to let out of the tunnel. */
 async function pickApps() {
-  if (!platform.isWindows()) return { ok: false, error: 'Adding apps is Windows-only.' };
+  if (!platform.supported()) return { ok: false, error: 'Adding apps is not supported on this platform.' };
 
   const options = {
     title: 'Add apps',
     buttonLabel: 'Add',
     properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
-    filters: [
-      { name: 'Programs and shortcuts', extensions: ['exe', 'lnk', 'bat', 'cmd', 'msc'] },
-    ],
+    filters:
+      process.platform === 'linux'
+        ? [
+            { name: 'Apps and shortcuts', extensions: ['desktop', 'sh', 'AppImage'] },
+            { name: 'All files', extensions: ['*'] },
+          ]
+        : [{ name: 'Programs and shortcuts', extensions: ['exe', 'lnk', 'bat', 'cmd', 'msc'] }],
   };
 
   const result = mainWindow
@@ -1004,6 +1059,55 @@ async function pickApps() {
 
   if (result.canceled) return { ok: true, apps: [] };
   return resolveApps(result.filePaths);
+}
+
+/**
+ * Start one listed app outside the tunnel. On Linux this creates the cgroup
+ * exception that the killswitch ruleset allows; Windows needs no launch.
+ */
+async function launchApp(program) {
+  if (!protection.supported()) return { ok: false, error: 'Adding apps is not supported on this platform.' };
+
+  const result = protection.launchOutsideTunnel(program, { unitsFile: bypassUnitsPath() });
+  if (!result.ok) return result;
+
+  const config = newConfig();
+  if (config.get('killswitch', false) !== true) return result;
+
+  // The scope's cgroup appears a moment after the launch. Wait for it, then
+  // apply the ruleset again so the new exception is actually in the firewall.
+  const ready = await waitForBypassCgroup(result.unit);
+  const rearmed = await setKillswitch(true);
+
+  if (!rearmed.ok) {
+    return {
+      ok: false,
+      error: rearmed.error || 'Could not update the firewall rules.',
+      hint: rearmed.hint,
+    };
+  }
+
+  return ready
+    ? result
+    : {
+        ...result,
+        warnings: ['The app started, but its network scope did not appear in time.'],
+      };
+}
+
+async function waitForBypassCgroup(unit, { tries = 10, delayMs = 200 } = {}) {
+  if (!unit) return false;
+
+  for (let attempt = 0; attempt < tries; attempt += 1) {
+    const found = protection
+      .listBypassCgroups(bypassUnitsPath())
+      .some(entry => entry.unit === unit);
+
+    if (found) return true;
+    await new Promise(resolve => setTimeout(resolve, delayMs));
+  }
+
+  return false;
 }
 
 /* -------------------------------------------------------------- rotation */
@@ -1123,7 +1227,7 @@ function stopRotation() {
 // `force` ignores the autoOff preference: a fresh launch must not stay routed
 // through a proxy left behind by the previous session.
 function restoreSystemProxyIfOurs(force = false) {
-  if (!platform.isWindows()) return;
+  if (!platform.supportsSystemProxy()) return;
 
   const config = newConfig();
   if (!force && config.get('autoOff', true) !== true) return;
@@ -1160,7 +1264,7 @@ function restoreSystemProxyIfOurs(force = false) {
 
 function addProxies(text) {
   const lines = String(text || '')
-    .split(/[\\r\\n,]+/)
+    .split(/[\r\n,]+/)
     .map(line => line.trim())
     .filter(Boolean);
 
@@ -1361,21 +1465,100 @@ function saveSettings(partial) {
   return { ok: true };
 }
 
+/**
+ * Keep the OS login item in step with the saved setting. Linux has no Electron
+ * login-item API, so it writes an autostart entry instead.
+ */
+const LINUX_AUTOSTART_FILE = path.join(os.homedir(), '.config', 'autostart', 'iprotate.desktop');
+
+function setLinuxAutoStart(enabled) {
+  try {
+    if (!enabled) {
+      fs.rmSync(LINUX_AUTOSTART_FILE, { force: true });
+      return { ok: true };
+    }
+
+    fs.mkdirSync(path.dirname(LINUX_AUTOSTART_FILE), { recursive: true });
+
+    const exec = app.isPackaged
+      ? `"${process.execPath}"`
+      : `"${process.execPath}" "${app.getAppPath()}"`;
+
+    fs.writeFileSync(
+      LINUX_AUTOSTART_FILE,
+      [
+        '[Desktop Entry]',
+        'Type=Application',
+        'Name=iprotate',
+        'Comment=Rotate your outbound IP',
+        `Exec=${exec}`,
+        'X-GNOME-Autostart-enabled=true',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message || 'Could not change auto-start.' };
+  }
+}
+
+function applyAutoStart(enabled) {
+  if (process.platform === 'linux') return setLinuxAutoStart(Boolean(enabled));
+
+  try {
+    app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message || 'Could not change auto-start.' };
+  }
+}
+
+function isAutoStartEnabled() {
+  if (process.platform === 'linux') {
+    try {
+      return fs.existsSync(LINUX_AUTOSTART_FILE);
+    } catch {
+      return false;
+    }
+  }
+
+  try {
+    return app.getLoginItemSettings().openAtLogin;
+  } catch {
+    return false;
+  }
+}
+
 async function setSystemProxy(enabled) {
-  if (!platform.isWindows()) throw new Error('The system proxy is Windows-only.');
+  if (!platform.supportsSystemProxy()) {
+    throw new Error('The system proxy needs Windows or a Linux desktop with gsettings.');
+  }
 
   const config = newConfig();
   config.set('systemWide', Boolean(enabled));
 
+  let result;
   if (!enabled) {
     appliedSystemRoute = null;
     protection.clearProxyAutoconfig();
     platform.resetSystemProxy();
     platform.clearLogoffCleanup();
-    return { ok: true };
+    result = { ok: true };
+  } else {
+    result = await applySystemWide();
+    if (!result.ok) return result;
   }
 
-  return applySystemWide();
+  // The killswitch scope follows the system-wide setting: turning it off must
+  // not leave the whole machine blocked, and turning it on must protect it.
+  if (config.get('killswitch', false) === true) {
+    const rearmed = await setKillswitch(true);
+    if (!rearmed.ok) return rearmed;
+  }
+
+  return result;
 }
 
 /* -------------------------------------------------------------- ipc */
@@ -1420,25 +1603,18 @@ function registerIpc() {
   handle('protection:pick-apps', () => pickApps());
   handle('protection:list-apps', () => listApps());
   handle('protection:resolve-apps', files => resolveApps(files));
+  handle('protection:launch-app', program => launchApp(program));
   handle('settings:save', partial => saveSettings(partial));
   handle('speed:test', () => measureSpeed());
 
-  handle('app:auto-start:get', () => {
-    try {
-      return { ok: true, enabled: app.getLoginItemSettings().openAtLogin };
-    } catch {
-      return { ok: true, enabled: false };
-    }
-  });
+  handle('app:auto-start:get', () => ({ ok: true, enabled: isAutoStartEnabled() }));
   handle('app:auto-start:set', enabled => {
-    try {
-      app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
-      const config = newConfig();
-      config.set('autoStart', Boolean(enabled));
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: err.message || 'Could not change auto-start' };
-    }
+    const result = applyAutoStart(enabled);
+    if (!result.ok) return result;
+
+    const config = newConfig();
+    config.set('autoStart', Boolean(enabled));
+    return { ok: true };
   });
   handle('shortcuts:get', () => ({
     ok: true,
@@ -1574,28 +1750,6 @@ function registerIpc() {
       /* best effort */
     }
     const safeConfig = { ...state.settings };
-    if (safeConfig.proxies) {
-      safeConfig.proxies = safeConfig.proxies.map(p => {
-        if (!p) return p;
-        const { username, password, ...rest } = p || {};
-        return { ...rest, username: username ? 'REDACTED' : undefined, password: password ? 'REDACTED' : undefined };
-      });
-    }
-    if (safeConfig.proxyTestResults) {
-      for (const [key, result] of Object.entries(safeConfig.proxyTestResults)) {
-        if (result && result.url) {
-          const url = new URL(result.url);
-          url.username = 'REDACTED';
-          url.password = 'REDACTED';
-          safeConfig.proxyTestResults[key].url = url.toString();
-          if (result.ok) {
-            delete safeConfig.proxyTestResults[key].ip;
-            delete safeConfig.proxyTestResults[key].country;
-            delete safeConfig.proxyTestResults[key].org;
-          }
-        }
-      }
-    }
     return {
       ok: true,
       version: state.version,
@@ -1722,10 +1876,8 @@ function registerIpc() {
 
       // Keep the OS login item in step with an imported autoStart value.
       if (autoStartChanged) {
-        try {
-          app.setLoginItemSettings({ openAtLogin: config.get('autoStart') === true });
-        } catch {
-          warnings.push('Could not update the Windows auto-start entry.');
+        if (!applyAutoStart(config.get('autoStart') === true).ok) {
+          warnings.push('Could not update the auto-start entry.');
         }
       }
 
@@ -2002,7 +2154,7 @@ if (!app.requestSingleInstanceLock()) {
     // Start with Windows is on by default; the setting is the single source of
     // truth, so a fresh install gets the login item without a hidden OS state.
     try {
-      app.setLoginItemSettings({ openAtLogin: newConfig().get('autoStart', true) === true });
+      applyAutoStart(newConfig().get('autoStart', true) === true);
     } catch {
       /* best effort */
     }

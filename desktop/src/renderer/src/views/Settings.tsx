@@ -794,7 +794,12 @@ export function Settings({
             <div className="ab">
               <span className="vp">v{state.version}</span>
               <div>iprotate</div>
-              <p>{t.settings.about.line(state.platform === 'win32' ? 'Windows' : state.platform, state.interval)}</p>
+              <p>
+                {t.settings.about.line(
+                  state.platform === 'win32' ? 'Windows' : state.platform === 'linux' ? 'Linux' : state.platform,
+                  state.interval
+                )}
+              </p>
               <div className="lk">
                 <button className="pl w" onClick={() => void checkUpdates()} disabled={busy}>
                   <RefreshCw />

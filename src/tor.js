@@ -6,7 +6,7 @@ const { spawn, spawnSync } = require('node:child_process');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const BIN_DIR = path.join(PROJECT_ROOT, '.tor-bin');
-const TOR_EXE = path.join(BIN_DIR, 'tor.exe');
+const TOR_EXE = path.join(BIN_DIR, process.platform === 'win32' ? 'tor.exe' : 'tor');
 const TORRC = path.join(BIN_DIR, 'torrc');
 const DATA_DIR = path.join(PROJECT_ROOT, '.tor-data');
 const LOG_FILE = path.join(DATA_DIR, 'tor.log');
@@ -15,6 +15,8 @@ const PID_FILE = path.join(DATA_DIR, 'tor.pid');
 const DEFAULT_PORT = 9050;
 const BOOTSTRAP_TIMEOUT_MS = 120_000;
 const POLL_INTERVAL_MS = 750;
+
+const IS_WINDOWS = process.platform === 'win32';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -26,30 +28,174 @@ class TorError extends Error {
   }
 }
 
-/**
- * Find the PID listening on a local TCP port.
- *
- * Parsing `netstat -ano` in JS avoids shelling out to `findstr`, which was
- * locale-sensitive and required a cmd.exe round trip for every check.
- */
-function findListeningPid(port = DEFAULT_PORT) {
-  if (process.platform !== 'win32') return null;
+function isExecutable(file) {
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile()) return false;
+    if (IS_WINDOWS) return true;
+    fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
-  const result = spawnSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', windowsHide: true });
-  if (result.status !== 0 || !result.stdout) return null;
+/** Look for a `tor` binary on PATH (Linux and macOS). */
+function findOnPath() {
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
 
-  for (const row of result.stdout.split(/\r?\n/)) {
-    const columns = row.trim().split(/\s+/);
-    if (columns.length < 5) continue;
-
-    const [, local, , state, pid] = columns;
-    if (state.toUpperCase() !== 'LISTENING') continue;
-
-    const localPort = Number(local.slice(local.lastIndexOf(':') + 1));
-    if (localPort === Number(port)) return Number(pid);
+  for (const dir of dirs) {
+    const candidate = path.join(dir, IS_WINDOWS ? 'tor.exe' : 'tor');
+    if (isExecutable(candidate)) return candidate;
   }
 
   return null;
+}
+
+/**
+ * The Tor binary to run: the bundled copy first, then one installed by the
+ * system (for example `sudo apt install tor`).
+ */
+function findTorBinary() {
+  if (isExecutable(TOR_EXE)) return TOR_EXE;
+  return findOnPath();
+}
+
+function isInstalled() {
+  return findTorBinary() !== null;
+}
+
+function installHint() {
+  if (IS_WINDOWS) {
+    return 'Run scripts\\setup.bat to install Tor, or place tor.exe (with its DLLs) in .tor-bin\\.';
+  }
+  return 'Install Tor with your package manager (for example: sudo apt install tor), or place a tor binary in .tor-bin/.';
+}
+
+/* ------------------------------------------------------- listening process */
+
+function readTextFile(file) {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Linux: find the socket inode that listens on the port, then the process that
+ * owns it. Reading /proc avoids shell utilities that may not be installed.
+ */
+function linuxListeningPid(port) {
+  const inodes = new Set();
+
+  for (const file of ['/proc/net/tcp', '/proc/net/tcp6']) {
+    const content = readTextFile(file);
+    if (!content) continue;
+
+    for (const row of content.split('\n').slice(1)) {
+      const columns = row.trim().split(/\s+/);
+      if (columns.length < 10) continue;
+
+      const local = columns[1];
+      const state = columns[3];
+      const inode = columns[9];
+      if (state !== '0A') continue; // 0A = LISTEN
+
+      const localPort = Number.parseInt(local.slice(local.lastIndexOf(':') + 1), 16);
+      if (localPort === Number(port)) inodes.add(inode);
+    }
+  }
+
+  if (inodes.size === 0) return null;
+
+  let processes = [];
+  try {
+    processes = fs.readdirSync('/proc');
+  } catch {
+    return null;
+  }
+
+  for (const entry of processes) {
+    if (!/^\d+$/.test(entry)) continue;
+
+    let fds;
+    try {
+      fds = fs.readdirSync(`/proc/${entry}/fd`);
+    } catch {
+      continue; // other users' processes are not readable
+    }
+
+    for (const fd of fds) {
+      try {
+        const link = fs.readlinkSync(`/proc/${entry}/fd/${fd}`);
+        const match = link.match(/^socket:\[(\d+)\]$/);
+        if (match && inodes.has(match[1])) return Number(entry);
+      } catch {
+        /* the fd may have closed while scanning */
+      }
+    }
+  }
+
+  return null;
+}
+
+/** Fallback for Linux systems without a readable /proc: ask `ss` or `lsof`. */
+function ssListeningPid(port) {
+  const ss = spawnSync('ss', ['-Hltnp'], { encoding: 'utf8', windowsHide: true });
+  if (!ss.error && ss.status === 0 && ss.stdout) {
+    for (const row of ss.stdout.split(/\r?\n/)) {
+      const local = row.split(/\s+/)[3] || '';
+      if (!local.endsWith(`:${port}`)) continue;
+
+      const match = row.match(/pid=(\d+)/);
+      if (match) return Number(match[1]);
+    }
+  }
+
+  const lsof = spawnSync('lsof', ['-t', '-nP', `-iTCP:${port}`, '-sTCP:LISTEN'], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  if (!lsof.error && lsof.status === 0 && lsof.stdout) {
+    const pid = Number.parseInt(String(lsof.stdout).trim().split(/\s+/)[0], 10);
+    if (Number.isInteger(pid) && pid > 0) return pid;
+  }
+
+  return null;
+}
+
+/**
+ * Find the PID listening on a local TCP port.
+ *
+ * Parsing the OS output in JS avoids shelling out to `findstr`, which was
+ * locale-sensitive and required a cmd.exe round trip for every check.
+ */
+function findListeningPid(port = DEFAULT_PORT) {
+  if (IS_WINDOWS) {
+    const result = spawnSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', windowsHide: true });
+    if (result.status !== 0 || !result.stdout) return null;
+
+    for (const row of result.stdout.split(/\r?\n/)) {
+      const columns = row.trim().split(/\s+/);
+      if (columns.length < 5) continue;
+
+      const [, local, , state, pid] = columns;
+      if (state.toUpperCase() !== 'LISTENING') continue;
+
+      const localPort = Number(local.slice(local.lastIndexOf(':') + 1));
+      if (localPort === Number(port)) return Number(pid);
+    }
+
+    return null;
+  }
+
+  if (process.platform === 'linux' && fs.existsSync('/proc/net/tcp')) {
+    const pid = linuxListeningPid(port);
+    if (pid) return pid;
+  }
+
+  return ssListeningPid(port);
 }
 
 function readBootstrapProgress() {
@@ -69,27 +215,36 @@ function isRunning(port = DEFAULT_PORT) {
   return findListeningPid(port) !== null;
 }
 
+/** Tor refuses a data directory that other users can read. */
+function prepareDataDir() {
+  fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  if (!IS_WINDOWS) {
+    try {
+      fs.chmodSync(DATA_DIR, 0o700);
+    } catch {
+      /* a shared install may not allow it; Tor reports the problem itself */
+    }
+  }
+}
+
 /**
- * Start Tor from the bundled `.tor-bin/tor.exe` and wait until it has
- * bootstrapped, reporting progress as it goes.
+ * Start Tor and wait until it has bootstrapped, reporting progress as it goes.
+ * Uses the bundled binary when present, otherwise the system one.
  */
 async function start(port = DEFAULT_PORT, { onProgress } = {}) {
-  if (process.platform !== 'win32') {
-    throw new TorError('Tor auto-start is only supported on Windows.', 'Start Tor yourself and use --tor-port.');
-  }
-
   if (isRunning(port)) {
     return { alreadyRunning: true, pid: findListeningPid(port) };
   }
 
-  if (!fs.existsSync(TOR_EXE)) {
+  const binary = findTorBinary();
+  if (!binary) {
     throw new TorError(
-      `tor.exe not found at ${TOR_EXE}`,
-      'Run scripts\\setup.bat to install Tor, or place tor.exe (with its DLLs) in .tor-bin\\.'
+      `Tor was not found at ${TOR_EXE} or on PATH.`,
+      installHint()
     );
   }
 
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+  prepareDataDir();
   fs.mkdirSync(BIN_DIR, { recursive: true });
   fs.writeFileSync(
     TORRC,
@@ -99,7 +254,7 @@ async function start(port = DEFAULT_PORT, { onProgress } = {}) {
   // A stale log from a previous run would report 100% immediately.
   if (fs.existsSync(LOG_FILE)) fs.rmSync(LOG_FILE, { force: true });
 
-  const child = spawn(TOR_EXE, ['-f', TORRC], {
+  const child = spawn(binary, ['-f', TORRC], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
@@ -116,7 +271,7 @@ async function start(port = DEFAULT_PORT, { onProgress } = {}) {
   child.unref();
 
   if (!child.pid) {
-    throw new TorError('Tor could not be started.', 'Check that tor.exe is present and runnable.');
+    throw new TorError('Tor could not be started.', installHint());
   }
 
   fs.writeFileSync(PID_FILE, String(child.pid));
@@ -152,10 +307,6 @@ async function start(port = DEFAULT_PORT, { onProgress } = {}) {
 }
 
 function stop(port = DEFAULT_PORT) {
-  if (process.platform !== 'win32') {
-    throw new TorError('Stopping Tor is only supported on Windows.', 'Stop the Tor process yourself.');
-  }
-
   let pid = findListeningPid(port);
 
   if (!pid && fs.existsSync(PID_FILE)) {
@@ -168,7 +319,20 @@ function stop(port = DEFAULT_PORT) {
     return { stopped: false };
   }
 
-  spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  if (IS_WINDOWS) {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  } else {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch (err) {
+      if (fs.existsSync(PID_FILE)) fs.rmSync(PID_FILE, { force: true });
+      throw new TorError(
+        `Could not stop the Tor process (pid ${pid}): ${err.message}`,
+        `Stop it yourself: kill ${pid}`
+      );
+    }
+  }
+
   if (fs.existsSync(PID_FILE)) fs.rmSync(PID_FILE, { force: true });
 
   return { stopped: true, pid };
@@ -193,6 +357,8 @@ module.exports = {
   DATA_DIR,
   LOG_FILE,
   TorError,
+  findTorBinary,
+  isInstalled,
   isRunning,
   findListeningPid,
   readBootstrapProgress,

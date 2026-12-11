@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const ora = require('ora');
+const animate = require('../animate');
 const { Config } = require('../config');
 const { Logger } = require('../logger');
 const { ProxyManager } = require('../proxy-manager');
@@ -85,7 +85,7 @@ module.exports = program => {
       }
 
       if (usingTor) {
-        const spinner = ora('Starting Tor…').start();
+        const spinner = animate.spinner('Starting Tor…').start();
 
         try {
           const result = await tor.start(torPort, {

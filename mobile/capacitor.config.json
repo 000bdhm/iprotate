@@ -1,0 +1,15 @@
+{
+  "appId": "com.iprotate.mobile",
+  "appName": "iprotate",
+  "webDir": "dist",
+  "backgroundColor": "#090c12",
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "css",
+      "style": "DARK"
+    }
+  }
+}

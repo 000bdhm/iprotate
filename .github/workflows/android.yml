@@ -1,0 +1,94 @@
+name: Android
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+
+      - name: Set up the Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install web dependencies
+        working-directory: mobile
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck and build the interface
+        working-directory: mobile
+        run: npm run build
+
+      - name: Copy the interface into the Android project
+        working-directory: mobile
+        run: npx cap sync android
+
+      # The Gradle build also compiles Tor's glue (tor-android is a prebuilt AAR) and the vendored
+      # hev-socks5-tunnel with the NDK, which Gradle downloads on first use.
+      - name: Build the debug APK
+        working-directory: mobile/android
+        run: ./gradlew --no-daemon assembleDebug
+
+      - name: Upload the debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: iprotate-android-debug
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      # Release signing is optional. Add these repository secrets to get an installable release APK:
+      #   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+      - name: Check for signing secrets
+        id: signing
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then echo "available=true" >> "$GITHUB_OUTPUT"; else echo "available=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Build the signed release APK
+        if: steps.signing.outputs.available == 'true'
+        working-directory: mobile/android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          IPROTATE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          IPROTATE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          IPROTATE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/iprotate.jks"
+          export IPROTATE_KEYSTORE="$RUNNER_TEMP/iprotate.jks"
+          ./gradlew --no-daemon assembleRelease
+
+      - name: Upload the release APK
+        if: steps.signing.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: iprotate-android-release
+          path: mobile/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error

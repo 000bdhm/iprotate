@@ -1,6 +1,7 @@
 'use strict';
 
 const chalk = require('chalk');
+const { SYMBOLS } = require('./animate');
 
 const INDENT = '  ';
 const MIN_PANEL_WIDTH = 26;
@@ -39,20 +40,25 @@ function muted(text) {
   line(style.muted(text));
 }
 
+/** Indented detail under a result, like Claude Code's tool output: "  ⎿  text". */
+function sub(text) {
+  line(`  ${style.muted(SYMBOLS.branch)}  ${style.muted(text)}`);
+}
+
 function ok(text) {
-  line(`${style.ok('[ok]')} ${text}`);
+  line(`${style.ok(SYMBOLS.bullet)} ${text}`);
 }
 
 function warn(text) {
-  line(`${style.warn('[warn]')} ${text}`);
+  line(`${style.warn(SYMBOLS.bullet)} ${text}`);
 }
 
 function fail(text) {
-  line(`${style.error('[error]')} ${text}`);
+  line(`${style.error(SYMBOLS.bullet)} ${text}`);
 }
 
 function info(text) {
-  line(`${style.muted('[info]')} ${text}`);
+  line(`${style.muted(SYMBOLS.bullet)} ${text}`);
 }
 
 /**
@@ -140,6 +146,7 @@ module.exports = {
   line,
   heading,
   muted,
+  sub,
   ok,
   warn,
   fail,

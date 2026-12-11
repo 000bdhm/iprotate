@@ -45,11 +45,24 @@ function readBackup(filesystem, backupPath) {
 function restoreProxy(platform, backup) {
   if (!platform) throw new Error('A platform module is required to restore the proxy.');
 
-  // Nothing to restore off Windows; treat it as done so stale files are cleared.
-  if (typeof platform.isWindows === 'function' && !platform.isWindows()) return;
+  // Nothing to restore where there is no system proxy; treat it as done so
+  // stale files are cleared.
+  const supported =
+    typeof platform.supportsSystemProxy === 'function'
+      ? platform.supportsSystemProxy()
+      : typeof platform.isWindows === 'function'
+        ? platform.isWindows()
+        : true;
+  if (!supported) return;
 
   if (typeof platform.setSystemProxy === 'function') {
     platform.setSystemProxy(backup.enabled && backup.server ? backup.server : 'DIRECT');
+    return;
+  }
+
+  // A saved PAC URL must be put back as a PAC URL, not as a proxy endpoint.
+  if (backup.autoConfigUrl && typeof platform.restoreAutoconfig === 'function') {
+    platform.restoreAutoconfig(backup.autoConfigUrl);
     return;
   }
 
@@ -139,7 +152,7 @@ function startupRecovery(deps) {
  * @param {string} deps.backupPath - Path to proxy backup file
  */
 function saveProxyStateOnStart(deps) {
-  const { fs: filesystem, readSystemProxy, markerPath, backupPath } = deps;
+  const { fs: filesystem, readSystemProxy, readAutoconfig, markerPath, backupPath } = deps;
 
   const result = { backupSaved: false, markerWritten: false };
 
@@ -152,6 +165,9 @@ function saveProxyStateOnStart(deps) {
         JSON.stringify({
           server: current && current.server ? current.server : null,
           enabled: Boolean(current && current.enabled),
+          // The PAC URL is separate state: restoring the endpoint alone would
+          // leave the machine without the split-tunnel route.
+          autoConfigUrl: typeof readAutoconfig === 'function' ? readAutoconfig() : null,
           timestamp: Date.now(),
         })
       );

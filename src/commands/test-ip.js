@@ -1,6 +1,6 @@
 'use strict';
 
-const ora = require('ora');
+const animate = require('../animate');
 const { checkIp, formatCountryCode } = require('../network');
 const ui = require('../ui');
 
@@ -20,7 +20,7 @@ module.exports = program => {
         return;
       }
 
-      const spinner = ora('Checking address…').start();
+      const spinner = animate.spinner('Checking address…').start();
 
       try {
         const result = await checkIp(proxy);

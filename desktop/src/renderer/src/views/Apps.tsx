@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Search, Trash2 } from 'lucide-react';
+import { Check, Play, Search, Trash2 } from 'lucide-react';
 import { useLang } from '@/components/lang-provider';
 import type { AppEntry, AppState } from '@/lib/types';
 
@@ -85,6 +85,11 @@ export function Apps({ state, onRefresh }: { state: AppState; onRefresh: () => P
     setPicked(new Set());
   }
 
+  /** Linux needs a launch from here to create the app's own network scope. */
+  async function launch(file: string) {
+    await run(() => window.iprotate.launchApp(file), t.apps.launched);
+  }
+
   async function browse() {
     if (busy) return;
 
@@ -159,7 +164,11 @@ export function Apps({ state, onRefresh }: { state: AppState; onRefresh: () => P
   function toggleKillswitch() {
     void run(
       () => window.iprotate.setKillswitch(!killswitch),
-      killswitch ? t.apps.killswitchTurnedOff : t.apps.killswitchTurnedOn
+      killswitch
+        ? t.apps.killswitchTurnedOff
+        : systemWide
+          ? t.apps.killswitchTurnedOn
+          : t.apps.killswitchTurnedOnScoped
     );
   }
 
@@ -179,7 +188,7 @@ export function Apps({ state, onRefresh }: { state: AppState; onRefresh: () => P
       onDrop={event => void onDrop(event)}
     >
       <h1>{t.apps.title}</h1>
-      <div className="sub">{t.apps.sub}</div>
+      <div className="sub">{systemWide ? t.apps.sub : t.apps.subScoped}</div>
 
       <div className="tb">
         <button
@@ -193,7 +202,7 @@ export function Apps({ state, onRefresh }: { state: AppState; onRefresh: () => P
         <button
           className={`b${killswitch ? ' pr' : ''}`}
           aria-pressed={killswitch}
-          disabled={busy}
+          disabled={busy || !state.protection.supported || !state.protection.admin}
           onClick={toggleKillswitch}
         >
           {killswitch ? t.apps.killswitchOn : t.apps.killswitchOff}
@@ -301,7 +310,7 @@ export function Apps({ state, onRefresh }: { state: AppState; onRefresh: () => P
           {apps.length === 0 ? (
             <tr>
               <td colSpan={3} className="sub">
-                {t.apps.empty}
+                {systemWide ? t.apps.empty : t.apps.emptyScoped}
               </td>
             </tr>
           ) : (
@@ -313,6 +322,16 @@ export function Apps({ state, onRefresh }: { state: AppState; onRefresh: () => P
                 </td>
                 <td>
                   <div className="mini">
+                    {state.platform === 'linux' ? (
+                      <button
+                        aria-label={t.apps.launchAria(appName(file))}
+                        title={t.apps.launchTitle}
+                        disabled={busy}
+                        onClick={() => void launch(file)}
+                      >
+                        <Play />
+                      </button>
+                    ) : null}
                     <button
                       aria-label={t.apps.removeAria(appName(file))}
                       title={t.apps.remove}
