@@ -166,6 +166,18 @@ If Electron's binary was skipped during install (common on Windows), fetch it fi
 `node node_modules/electron/install.js`. `npm run build` inside `desktop/` produces a
 production bundle in `desktop/out/`; the app is not part of the published npm package.
 
+### Updates
+
+The installed Windows app looks for a new [release](https://github.com/000bdhm/iprotate/releases)
+at start and every six hours, downloads its `iprotate-<version>-setup.exe`, checks it against
+the SHA-256 GitHub publishes and installs it when you quit, or right away from
+Settings → Updates. Only full releases count unless "Get beta updates too" is on, which adds
+releases marked as pre-release. `iprotate update disable` stops the background checks. On
+Linux the app only links to the new version.
+
+To ship an update, raise the version in both `package.json` files, publish a release with the
+matching tag (`v1.2.3`) and attach the installer. Tick "Set as a pre-release" for a beta.
+
 ### Windows installer
 
 Run `scripts\setup.bat` once so `.tor-bin\tor.exe` exists, then:

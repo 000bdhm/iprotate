@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import { Activity as ActivityIcon, AppWindow, Globe, Network, Settings as Cog } from 'lucide-react';
+import { Activity as ActivityIcon, AppWindow, ArrowDownToLine, Globe, Network, Settings as Cog } from 'lucide-react';
 import { ClosePrompt } from '@/components/ClosePrompt';
 import { Glass } from '@/components/Glass';
 import { Sky } from '@/components/Sky';
@@ -12,7 +12,7 @@ import { Activity } from '@/views/Activity';
 import { Apps } from '@/views/Apps';
 import { Home } from '@/views/Home';
 import { Proxies } from '@/views/Proxies';
-import { Settings } from '@/views/Settings';
+import { Settings, type SectionId } from '@/views/Settings';
 
 const DETAIL_KEY = 'iprotate.mapdetail';
 const SILL = 256; // how much of the pane shows on the home view
@@ -32,6 +32,7 @@ export default function App() {
   const { state, error, refresh } = useIprotate();
   const { t } = useLang();
   const [view, setView] = useState<View>('home');
+  const [section, setSection] = useState<SectionId>('routing');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
   const [detail, setDetail] = useState(loadDetail);
@@ -142,7 +143,23 @@ export default function App() {
       <Sky place={place} from={place && pointOf(previous)} label={city} detail={detail} floor={SILL} />
 
       <div className="drag" />
-      <span className="name">iprotate</span>
+      <div className="name">
+        <span>iprotate</span>
+        {['ready', 'available'].includes(state.update.status) ? (
+          <button
+            className="btn main"
+            aria-label={t.settings.updates.chip}
+            title={t.settings.updates.status[state.update.status](state.update.version ?? '')}
+            onClick={() => {
+              setSection('updates');
+              setView('settings');
+            }}
+          >
+            <ArrowDownToLine />
+            <span>{t.settings.updates.chip}</span>
+          </button>
+        ) : null}
+      </div>
 
       <Glass className="nav">
         <nav>
@@ -175,7 +192,14 @@ export default function App() {
               {view === 'apps' ? <Apps state={state} ui={ui} /> : null}
               {view === 'activity' ? <Activity state={state} ui={ui} /> : null}
               {view === 'settings' ? (
-                <Settings state={state} ui={ui} detail={detail} onDetail={changeDetail} />
+                <Settings
+                  state={state}
+                  ui={ui}
+                  detail={detail}
+                  onDetail={changeDetail}
+                  section={section}
+                  onSection={setSection}
+                />
               ) : null}
             </div>
           )}

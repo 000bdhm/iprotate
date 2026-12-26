@@ -58,6 +58,32 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false
         run: npm run dist -- --publish never
 
+      # The app updates itself with exactly these arguments while it and Tor are running.
+      - name: Check that the installer replaces a running copy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Get-Item desktop/dist/*-setup.exe).FullName
+          $folder = "$env:LOCALAPPDATA\Programs\iprotate"
+          Start-Process $setup '/S' -Wait
+          $tor = Start-Process "$folder\resources\cli\.tor-bin\tor.exe" '--DisableNetwork 1' -PassThru -WindowStyle Hidden
+          Start-Process "$folder\iprotate.exe"
+          Start-Sleep 10
+          $before = @(Get-Process iprotate).Id
+          if ($tor.HasExited) { throw 'Tor did not stay up, so the test proves nothing.' }
+
+          Remove-Item "$folder\resources\cli\package.json"
+          # Not -Wait: that would also wait for the app the installer opens.
+          $update = Start-Process $setup '/S --updated --force-run' -PassThru
+          if (-not $update.WaitForExit(120000)) { throw 'The installer did not finish.' }
+          Start-Sleep 10
+          if (-not (Test-Path "$folder\resources\cli\package.json")) { throw 'The files were not replaced.' }
+          $after = @(Get-Process iprotate -ErrorAction SilentlyContinue).Id
+          if (-not $after) { throw 'The app did not come back after the update.' }
+          if ($after | Where-Object { $before -contains $_ }) { throw 'The old copy is still running.' }
+          Write-Host "Replaced $($before.Count) old processes, $($after.Count) new ones are running."
+          Stop-Process -Name iprotate -Force
+
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:

@@ -16,7 +16,11 @@ All notable changes to this project are documented here. The format follows
   dependencies and the bundled Tor binary.
 - Settings → Application now exports and imports the configuration and shows a
   per-file storage breakdown.
-- Settings → About has a "Check for updates" button.
+- The Windows app updates itself: it looks for a new GitHub release at start and every six
+  hours, downloads the installer in the background, compares it with the SHA-256 GitHub
+  publishes and installs it on quit or from the new Settings → Updates screen. "Get beta
+  updates too" includes pre-releases; without it only full releases count, for the CLI too.
+  Linux shows the new version and links to it.
 - English and Turkish interface, switchable under Settings → Appearance; the choice is
   saved and guessed from the system language on first run.
 - Tests for crash recovery (including a restore that fails), pid verification and the
@@ -30,6 +34,8 @@ All notable changes to this project are documented here. The format follows
   rules and on Linux through their cgroup, so the rest of the desktop keeps working.
   Toggling system-wide while the killswitch is armed re-applies the new scope.
 - Activity showed "No rotation yet" in an undefined colour.
+- An update check that cannot reach GitHub says so instead of "You are on the latest version".
+- `beta.10` counts as newer than `beta.9`.
 - Cancelling the desktop app's close prompt no longer hides the window 15 seconds later.
 - Shortcuts that use an arrow key work: they were saved under a name Electron rejects.
 - A proxy list with no usable line keeps the dialog and the text open to be corrected.

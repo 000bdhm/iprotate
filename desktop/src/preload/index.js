@@ -71,6 +71,7 @@ contextBridge.exposeInMainWorld('iprotate', {
   storageStats: () => ipcRenderer.invoke('storage:stats'),
   generateDiagnostics: () => ipcRenderer.invoke('diagnostics:generate'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
   setLanguage: lang => ipcRenderer.invoke('lang:set', lang),
   exportConfig: () => ipcRenderer.invoke('config:export'),
   importConfig: () => ipcRenderer.invoke('config:import'),

@@ -240,12 +240,38 @@ h2 {
 
 .name {
   position: fixed;
-  top: 24px;
+  top: 14px;
   left: 28px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 46px;
   font-size: 16px;
   font-weight: 640;
   font-stretch: 125%;
   pointer-events: none;
+}
+
+.name .btn {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 13px;
+  font-stretch: 100%;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+/* The menu needs the room; the icon and its label for screen readers stay. */
+@media (max-width: 1240px) {
+  .name .btn {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .name .btn span {
+    display: none;
+  }
 }
 
 .nav {
@@ -1108,6 +1134,84 @@ kbd {
   flex-wrap: wrap;
   gap: 10px;
   margin-top: 28px;
+}
+
+.update {
+  padding: 10px 0 24px;
+}
+
+.update strong {
+  display: block;
+  font-size: 34px;
+  font-weight: 600;
+  font-stretch: 118%;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+
+.update p {
+  margin: 6px 0 18px;
+  color: var(--soft);
+}
+
+.update progress {
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-bottom: 22px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--fill-up);
+  overflow: hidden;
+  appearance: none;
+}
+
+.update progress::-webkit-progress-bar {
+  background: none;
+}
+
+.update progress::-webkit-progress-value {
+  border-radius: 2px;
+  background: #fff;
+  transition: width 2s linear; /* the state is read every two seconds */
+}
+
+.release {
+  padding-top: 24px;
+  line-height: 1.55;
+}
+
+.release h3 {
+  margin: 18px 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.release h3:first-child {
+  margin-top: 0;
+  font-size: 18px;
+}
+
+.release p {
+  max-width: 68ch;
+  margin: 6px 0;
+  color: var(--soft);
+}
+
+.release p.item {
+  padding-left: 16px;
+  text-indent: -16px;
+}
+
+.release p.item::before {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: 11px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 0.2em;
 }
 
 /* -------------------------------------------------------------- dialogs */

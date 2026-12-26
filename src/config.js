@@ -40,6 +40,7 @@ const DEFAULTS = Object.freeze({
   githubRepo: '000bdhm/iprotate',
   updateAlwaysYes: false,
   updateAlwaysNo: false,
+  betaUpdates: false,
   lastUpdateCheck: null,
   runningPid: null,
   rotationStartedAt: null,

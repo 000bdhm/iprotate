@@ -82,6 +82,25 @@ export interface SplitResult extends ActionResult {
   warnings?: string[];
 }
 
+export interface UpdateState {
+  status:
+    | 'idle'
+    | 'checking'
+    | 'latest'
+    | 'available'
+    | 'downloading'
+    | 'ready'
+    | 'installing'
+    | 'error';
+  version?: string;
+  notes?: string | null;
+  url?: string;
+  percent?: number;
+  error?: string;
+  auto: boolean;
+  checkedAt: number | null;
+}
+
 export interface AppState {
   version: string;
   platform: string;
@@ -106,8 +125,7 @@ export interface AppState {
     closeToTray: boolean;
     systemWide: boolean;
     rememberBounds: boolean;
-    lastUpdateCheck: number | null;
-    updateAvailable: { ok: boolean; version?: string; url?: string } | null;
+    betaUpdates: boolean;
   };
   tor: {
     running: boolean;
@@ -124,6 +142,7 @@ export interface AppState {
     supported: boolean;
   };
   protection: ProtectionState;
+  update: UpdateState;
   closeAction: CloseAction;
   shortcuts: ShortcutSettings;
   history: HistoryEntry[];
@@ -212,6 +231,7 @@ export interface SettingsPatch {
   verify?: boolean;
   leakCheck?: boolean;
   autoOff?: boolean;
+  betaUpdates?: boolean;
 }
 
 export interface IprotateApi {
@@ -257,7 +277,8 @@ export interface IprotateApi {
   storageStats(): Promise<StorageStatsResult>;
   generateDiagnostics(): Promise<{ ok: boolean; version: string; platform: string; running: boolean; torRunning: boolean; torBootstrap: number | null; proxyPoolSize: number; config: any; lastLogLines: any[]; error?: string }>
   setLanguage(lang: 'en' | 'tr'): Promise<{ ok: boolean }>;
-  checkForUpdates(): Promise<{ ok: boolean; updateAvailable?: boolean; version?: string; url?: string; lastChecked?: number; error?: string }>;
+  checkForUpdates(): Promise<ActionResult>;
+  installUpdate(): Promise<ActionResult>;
   exportConfig(): Promise<ActionResult & { path?: string }>;
   importConfig(): Promise<ActionResult & { canceled?: boolean; warnings?: string[]; changed?: number }>;
   getRememberWindowBounds(): Promise<boolean>;

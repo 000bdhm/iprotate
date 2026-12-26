@@ -23,6 +23,7 @@ const { CURRENT_VERSION } = repoRequire('./src/version.js');
 const updateChecker = repoRequire('./src/update-checker.js');
 const protection = require('./protection');
 const appsLib = require('./apps');
+const { createUpdater } = require('./updater');
 
 const nodeFetch = repoRequire('node-fetch');
 
@@ -54,6 +55,8 @@ const SPEED_WARMUP_BYTES = 256 * 1024;
 const MAX_LOG_BYTES = 256 * 1024;
 const HISTORY_LIMIT = 120;
 const ROTATOR_BIN = path.join(ROOT, 'bin', 'iprotate.js');
+const UPDATE_DELAY_MS = 15 * 1000;
+const UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
 
 // The CLI unrefs its rotation timer, so without a terminal attached the child
 // exits right after its first rotation. This host keeps its event loop alive.
@@ -321,6 +324,36 @@ function withGeo(entries) {
   }
 
   return entries;
+}
+
+/* ------------------------------------------------------- updates */
+
+/** An armed killswitch stops direct requests, so those go through the tunnel. */
+function updateAgent() {
+  if (newConfig().get('killswitch', false) !== true) return undefined;
+  return createAgent(activeRoute().url);
+}
+
+const updater = createUpdater({
+  dir: path.join(app.getPath('userData'), 'updates'),
+  // Only the Windows installer can replace a running copy.
+  canInstall: app.isPackaged && process.platform === 'win32',
+  find: async () => {
+    const config = newConfig();
+    const found = await updateChecker.findUpdate(config, { agent: updateAgent(), timeout: 20_000 });
+    config.set('lastUpdateCheck', Date.now());
+    return found;
+  },
+  fetch: (url, options) => nodeFetch(url, { ...options, agent: updateAgent() }),
+});
+
+/** `iprotate update disable` turns the background checks off here as well. */
+function autoUpdates() {
+  return newConfig().get('updateAlwaysNo', false) !== true;
+}
+
+function checkInBackground() {
+  if (autoUpdates()) void updater.check();
 }
 
 /* --------------------------------------------------------- speed */
@@ -599,6 +632,7 @@ function buildState() {
       autoStart: config.get('autoStart', false) === true,
       closeToTray: config.get('closeToTray', false) === true,
       systemWide: config.get('systemWide', true) === true,
+      betaUpdates: config.get('betaUpdates', false) === true,
       rememberBounds: readWindowState().remember !== false,
     },
     tor: {
@@ -611,6 +645,11 @@ function buildState() {
       ...(pac ? { enabled: true, server: prot.autoConfigUrl } : {}),
     },
     protection: prot,
+    update: {
+      ...updater.state(),
+      auto: autoUpdates(),
+      checkedAt: config.get('lastUpdateCheck'),
+    },
     closeAction: closeActionValue(),
     shortcuts: shortcutMap(),
     history,
@@ -1451,6 +1490,7 @@ const SETTING_VALIDATORS = {
   autoOff: value => typeof value === 'boolean',
   autoStart: value => typeof value === 'boolean',
   closeToTray: value => typeof value === 'boolean',
+  betaUpdates: value => typeof value === 'boolean',
 };
 
 function saveSettings(partial) {
@@ -1461,6 +1501,9 @@ function saveSettings(partial) {
     if (!SETTING_VALIDATORS[key](value)) throw new Error(`Invalid value for ${key}.`);
     config.set(key, value);
   }
+
+  // What was found on the other channel no longer counts.
+  if (partial && 'betaUpdates' in partial) void updater.check({ fresh: true });
 
   return { ok: true };
 }
@@ -1717,15 +1760,19 @@ function registerIpc() {
   handle('log:export', () => exportLog());
   handle('cache:clear', () => clearGeoCache());
   handle('storage:stats', () => storageStats());
-  handle('update:check', async () => {
-    const config = newConfig();
-    try {
-      const result = await updateChecker.checkForUpdates(config, { force: true });
-      if (!result) return { ok: true, updateAvailable: false, lastChecked: config.get('lastUpdateCheck') };
-      return { ok: true, updateAvailable: true, version: result.version, url: result.url, lastChecked: config.get('lastUpdateCheck') };
-    } catch (err) {
-      return { ok: false, error: err.message || 'Update check failed' };
-    }
+  // Progress and outcome are part of the state, so this does not wait for them.
+  handle('update:check', () => {
+    void updater.check();
+    return { ok: true };
+  });
+  handle('update:install', async () => {
+    if (updater.state().status !== 'ready') return { ok: false, error: 'No update is ready to install.' };
+    // The new copy may start without the admin rights that armed the killswitch, and
+    // could then not lift it. Launching lifts it anyway, so do it while we still can.
+    await disarmKillswitchOnStart();
+    await updater.install({ restart: true });
+    quitApp();
+    return { ok: true };
   });
 
   handle('diagnostics:generate', () => {
@@ -2165,12 +2212,21 @@ if (!app.requestSingleInstanceLock()) {
     // or killswitch left behind by an unclean exit before anything else runs.
     restoreSystemProxyIfOurs(true);
     void disarmKillswitchOnStart();
+
+    setTimeout(checkInBackground, UPDATE_DELAY_MS);
+    setInterval(checkInBackground, UPDATE_EVERY_MS);
   });
 
   app.on('window-all-closed', () => {
     if (appTray && !appTray.isDestroyed()) appTray.destroy();
     appTray = null;
     app.quit();
+  });
+
+  // A downloaded update goes in when the app closes. Windows sends no `quit` while it
+  // shuts down, so an installer is never started just to be cut off.
+  app.on('quit', () => {
+    if (updater.state().status === 'ready') updater.install({ restart: false }).catch(() => {});
   });
 
   // The GUI owns the rotation it started; don't leave a hidden child behind.

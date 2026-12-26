@@ -42,7 +42,8 @@ function compareVersions(a, b) {
   if (left.prerelease === null) return 1;
   if (right.prerelease === null) return -1;
 
-  return left.prerelease.localeCompare(right.prerelease) > 0 ? 1 : -1;
+  // Numeric, so beta.10 is newer than beta.9.
+  return left.prerelease.localeCompare(right.prerelease, 'en', { numeric: true }) > 0 ? 1 : -1;
 }
 
 function isNewer(candidate, current = CURRENT_VERSION) {

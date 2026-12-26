@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
   AppWindow,
+  ArrowDownToLine,
   BookOpen,
   CircleHelp,
   CodeXml,
   Info,
   Keyboard,
   Map as MapIcon,
-  RefreshCw,
   Route,
   Search,
   Shield,
@@ -18,6 +18,7 @@ import { useLang } from '@/components/lang-provider';
 import type { Lang } from '@/lib/i18n';
 import type { AppState, CloseAction, ShortcutSettings, StorageStatsResult } from '@/lib/types';
 import type { Ui } from '@/lib/ui';
+import { Updates } from '@/views/Updates';
 
 const REPO_URL = 'https://github.com/000bdhm/iprotate';
 
@@ -27,9 +28,10 @@ const SECTIONS = {
   shortcuts: Keyboard,
   appearance: MapIcon,
   application: AppWindow,
+  updates: ArrowDownToLine,
   about: Info,
 };
-type SectionId = keyof typeof SECTIONS;
+export type SectionId = keyof typeof SECTIONS;
 
 const NAMED_KEYS =
   /^(F([1-9]|1\d|2[0-4])|Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down)|Insert|Delete|Enter|Tab|Backspace)$/;
@@ -70,14 +72,17 @@ export function Settings({
   ui,
   detail,
   onDetail,
+  section,
+  onSection,
 }: {
   state: AppState;
   ui: Ui;
   detail: number;
   onDetail: (value: number) => void;
+  section: SectionId;
+  onSection: (id: SectionId) => void;
 }) {
   const { t, lang, setLang } = useLang();
-  const [section, setSection] = useState<SectionId>('routing');
   const [query, setQuery] = useState('');
   const [interval, setInterval] = useState(String(state.interval));
   const [torPort, setTorPort] = useState(String(state.torPort));
@@ -157,17 +162,6 @@ export function Settings({
     );
   }
 
-  function checkUpdates() {
-    void ui.act(
-      () => window.iprotate.checkForUpdates(),
-      found =>
-        found.updateAvailable
-          ? s.application.updateAvailable(found.version ?? '')
-          : s.application.updateLatest,
-      s.application.updateFailed
-    );
-  }
-
   const app = s.application;
   const needle = query.trim().toLocaleLowerCase(lang);
   // Searches the wording of every setting, not just the section names.
@@ -201,7 +195,7 @@ export function Settings({
               <button
                 key={id}
                 aria-current={current === id ? 'page' : undefined}
-                onClick={() => setSection(id)}
+                onClick={() => onSection(id)}
               >
                 <Icon />
                 {s.sections[id]}
@@ -522,6 +516,8 @@ export function Settings({
             </div>
           ) : null}
 
+          {current === 'updates' ? <Updates state={state} ui={ui} /> : null}
+
           {current === 'about' ? (
             <div className="about">
               <p className="mark">iprotate</p>
@@ -530,9 +526,9 @@ export function Settings({
                 {{ win32: 'Windows', linux: 'Linux' }[state.platform] ?? state.platform}
               </p>
               <div className="links">
-                <button className="btn main" disabled={ui.busy} onClick={checkUpdates}>
-                  <RefreshCw />
-                  {s.about.check}
+                <button className="btn main" onClick={() => onSection('updates')}>
+                  <ArrowDownToLine />
+                  {s.sections.updates}
                 </button>
                 <button className="btn" onClick={() => window.open(`${REPO_URL}#readme`)}>
                   <BookOpen />

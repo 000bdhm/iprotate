@@ -3,7 +3,7 @@
 const fetch = require('node-fetch');
 const readline = require('node:readline');
 const ui = require('./ui');
-const { CURRENT_VERSION, isNewer } = require('./version');
+const { CURRENT_VERSION, compareVersions, isNewer, parseVersion } = require('./version');
 
 const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 5_000;
@@ -15,12 +15,55 @@ function askQuestion(rl, question) {
 }
 
 /**
- * Read the latest published release and compare it with the running version.
- * Returns null when there is no repo configured, no release, or no newer tag.
+ * Pick the newest release worth offering, or null when nothing is newer.
+ * Without `beta` only full releases count, and the tag is checked as well: a beta
+ * published without GitHub's pre-release tick is still a beta.
  */
-async function checkForUpdates(config, { force = false } = {}) {
+function pickUpdate(releases, { beta = false, current = CURRENT_VERSION } = {}) {
+  const [newest] = releases
+    .filter(({ draft, prerelease, tag_name: tag }) => {
+      const version = parseVersion(tag);
+      return version && !draft && (beta || (!prerelease && !version.prerelease));
+    })
+    .sort((a, b) => compareVersions(b.tag_name, a.tag_name));
+
+  if (!newest || !isNewer(newest.tag_name, current)) return null;
+
+  const setup = (newest.assets || []).find(asset => /^iprotate-.*-setup\.exe$/i.test(asset.name));
+  const [, sha256] = /^sha256:([0-9a-f]{64})$/.exec(setup?.digest || '') || [];
+
+  return {
+    version: newest.tag_name.replace(/^v/, ''),
+    url: newest.html_url,
+    name: newest.name,
+    notes: newest.body,
+    // Without a checksum the file cannot be verified, so it is not offered for installing.
+    installer: sha256 ? { url: setup.browser_download_url, size: setup.size, sha256 } : null,
+  };
+}
+
+/**
+ * Ask GitHub for a newer release. Throws when GitHub cannot be asked, so a caller can
+ * tell "up to date" from "could not check".
+ */
+async function findUpdate(config, { agent, timeout = REQUEST_TIMEOUT_MS } = {}) {
   const repo = config.get('githubRepo');
   if (!repo) return null;
+
+  // shortcut: reads the newest 100 releases, page through them if the repo ever has more betas than that
+  const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=100`, {
+    headers: { 'User-Agent': `iprotate-cli/${CURRENT_VERSION}`, Accept: 'application/vnd.github+json' },
+    signal: AbortSignal.timeout(timeout),
+    agent,
+  });
+  if (!res.ok) throw new Error(`GitHub answered ${res.status}.`);
+
+  return pickUpdate(await res.json(), { beta: config.get('betaUpdates') === true });
+}
+
+/** The CLI's check: at most once a day, and silent when GitHub is out of reach. */
+async function checkForUpdates(config, { force = false } = {}) {
+  if (!config.get('githubRepo')) return null;
 
   if (!force) {
     const last = config.get('lastUpdateCheck');
@@ -29,30 +72,7 @@ async function checkForUpdates(config, { force = false } = {}) {
 
   config.set('lastUpdateCheck', Date.now());
 
-  try {
-    const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
-      headers: { 'User-Agent': `iprotate-cli/${CURRENT_VERSION}`, Accept: 'application/vnd.github+json' },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-
-    const data = await res.json();
-    const version = (data.tag_name || '').replace(/^v/, '');
-    if (!version) return null;
-
-    let newer;
-    try {
-      newer = isNewer(version, CURRENT_VERSION);
-    } catch {
-      return null;
-    }
-
-    if (!newer) return null;
-
-    return { version, url: data.html_url, name: data.name, notes: data.body };
-  } catch {
-    return null;
-  }
+  return findUpdate(config).catch(() => null);
 }
 
 async function promptUpdate(info, config) {
@@ -126,4 +146,4 @@ async function run(config) {
   }
 }
 
-module.exports = { run, checkForUpdates, promptUpdate, CHECK_INTERVAL_MS };
+module.exports = { run, checkForUpdates, findUpdate, pickUpdate, promptUpdate, CHECK_INTERVAL_MS };
