@@ -1,45 +1,31 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Play, Search, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, FolderOpen, Play, Plus, Search, Trash2 } from 'lucide-react';
+import { Dialog } from '@/components/Dialog';
+import { Choice, SwitchRow } from '@/components/Row';
 import { useLang } from '@/components/lang-provider';
 import type { AppEntry, AppState } from '@/lib/types';
+import type { Ui } from '@/lib/ui';
 
-function appName(file: string): string {
-  return file.split(/[\\/]/).pop() || file;
-}
+type Lists = { running: AppEntry[]; installed: AppEntry[] };
 
-export function Apps({ state, onRefresh }: { state: AppState; onRefresh: () => Promise<void> }) {
+const nameOf = (file: string) => file.split(/[\\/]/).pop() || file;
+
+export function Apps({ state, ui }: { state: AppState; ui: Ui }) {
   const { t } = useLang();
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<'running' | 'installed'>('running');
+  const [picking, setPicking] = useState(false);
+  const [tab, setTab] = useState<keyof Lists>('running');
   const [query, setQuery] = useState('');
-  const [list, setList] = useState<{ running: AppEntry[]; installed: AppEntry[] } | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [lists, setLists] = useState<Lists | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
-  const dragDepth = useRef(0);
+  const depth = useRef(0);
 
   const apps = state.protection.splitApps;
-  const systemWide = state.settings.systemWide;
-  const killswitch = state.protection.killswitch;
+  const known = new Set(apps.map(app => app.toLowerCase()));
+  const { systemWide } = state.settings;
+  const { killswitch, supported, admin } = state.protection;
 
-  async function run(
-    action: () => Promise<{ ok: boolean; error?: string }>,
-    done: string
-  ): Promise<void> {
-    if (busy) return;
-    setBusy(true);
-    const result = await action();
-    setBusy(false);
-    setMsg(result.ok ? done : result.error || t.apps.didNotWork);
-    await onRefresh();
-  }
-
-  const known = useMemo(() => new Set(apps.map(app => app.toLowerCase())), [apps]);
-
-  // Dropping a file anywhere outside the drop zone would make Electron
-  // navigate to it, so swallow those events for the lifetime of this view.
+  // A file dropped outside the drop area would make Electron navigate to it.
   useEffect(() => {
     const stop = (event: DragEvent) => event.preventDefault();
     window.addEventListener('dragover', stop);
@@ -50,306 +36,263 @@ export function Apps({ state, onRefresh }: { state: AppState; onRefresh: () => P
     };
   }, []);
 
-  async function load() {
-    setLoading(true);
+  async function openPicker() {
+    setPicked([]);
+    setQuery('');
+    setPicking(true);
     const result = await window.iprotate.listApps();
-    setLoading(false);
-
     if (!result.ok) {
-      setMsg(result.error || t.apps.listFailed);
+      ui.say(result.error || t.apps.listFailed, true);
+      setPicking(false);
       return;
     }
-    setList({ running: result.running || [], installed: result.installed || [] });
-  }
-
-  function togglePanel() {
-    const next = !open;
-    setOpen(next);
-    setPicked(new Set());
-    setQuery('');
-    if (next) void load();
+    setLists({ running: result.running || [], installed: result.installed || [] });
   }
 
   /** The one place apps get added, whatever the source. */
-  async function addPaths(found: string[]) {
+  async function add(found: string[]) {
     const fresh = found.filter(file => !known.has(file.toLowerCase()));
     if (fresh.length === 0) {
-      setMsg(found.length > 0 ? t.apps.already : t.apps.noneFound);
+      ui.say(found.length ? t.apps.already : t.apps.notApp, true);
       return;
     }
-
-    await run(
+    const result = await ui.act(
       () => window.iprotate.setSplitTunnel({ enabled: true, apps: [...apps, ...fresh] }),
-      t.apps.added(fresh.length)
+      t.apps.added(fresh.length),
+      t.apps.didNotWork
     );
-    setPicked(new Set());
-  }
-
-  /** Linux needs a launch from here to create the app's own network scope. */
-  async function launch(file: string) {
-    await run(() => window.iprotate.launchApp(file), t.apps.launched);
+    if (result.ok) setPicking(false);
   }
 
   async function browse() {
-    if (busy) return;
-
-    setBusy(true);
     const result = await window.iprotate.pickApps();
-    setBusy(false);
-
-    if (!result.ok) {
-      setMsg(result.error || t.apps.pickerFailed);
-      return;
-    }
-    if ((result.apps || []).length === 0) return;
-    await addPaths(result.apps || []);
+    if (!result.ok) ui.say(result.error || t.apps.pickerFailed, true);
+    else if (result.apps?.length) await add(result.apps);
   }
 
-  async function onDrop(event: React.DragEvent) {
+  async function drop(event: React.DragEvent) {
     event.preventDefault();
-    dragDepth.current = 0;
+    depth.current = 0;
     setDragging(false);
-    if (busy) return;
+    if (ui.busy) return;
 
-    const files = Array.from(event.dataTransfer.files)
+    const files = [...event.dataTransfer.files]
       .map(file => window.iprotate.pathForFile(file))
       .filter(Boolean);
     if (files.length === 0) return;
 
-    const resolved = await window.iprotate.resolveApps(files);
-    if (!resolved.ok) {
-      setMsg(resolved.error || t.apps.readFailed);
-      return;
-    }
-
-    if ((resolved.apps || []).length === 0) {
-      setMsg(t.apps.notApp);
-      return;
-    }
-    await addPaths(resolved.apps || []);
+    const result = await window.iprotate.resolveApps(files);
+    if (!result.ok) ui.say(result.error || t.apps.readFailed, true);
+    else await add(result.apps || []);
   }
 
-  function togglePicked(file: string) {
-    setPicked(current => {
-      const next = new Set(current);
-      if (next.has(file)) next.delete(file);
-      else next.add(file);
-      return next;
-    });
-  }
-
-  const visible: AppEntry[] = useMemo(() => {
-    const source = list ? list[tab] : [];
-    const needle = query.trim().toLowerCase();
-    if (!needle) return source;
-    return source.filter(
-      entry => entry.name.toLowerCase().includes(needle) || entry.path.toLowerCase().includes(needle)
-    );
-  }, [list, tab, query]);
-
-  function remove(file: string) {
-    void run(
-      () => window.iprotate.setSplitTunnel({ apps: apps.filter(app => app !== file) }),
-      t.apps.removed
-    );
-  }
-
-  function toggleSystemWide() {
-    void run(
-      () => window.iprotate.setSystemProxy(!systemWide),
-      systemWide ? t.apps.direct : t.apps.systemWide
-    );
-  }
-
-  function toggleKillswitch() {
-    void run(
-      () => window.iprotate.setKillswitch(!killswitch),
-      killswitch
-        ? t.apps.killswitchTurnedOff
-        : systemWide
-          ? t.apps.killswitchTurnedOn
-          : t.apps.killswitchTurnedOnScoped
-    );
-  }
+  const needle = query.trim().toLowerCase();
+  const visible = (lists?.[tab] ?? []).filter(entry =>
+    `${entry.name}\n${entry.path}`.toLowerCase().includes(needle)
+  );
 
   return (
     <div
-      className={`ap-drop${dragging ? ' on' : ''}`}
+      className="drop"
       onDragEnter={event => {
         if (!event.dataTransfer.types.includes('Files')) return;
-        dragDepth.current += 1;
+        depth.current += 1;
         setDragging(true);
       }}
       onDragLeave={() => {
-        dragDepth.current = Math.max(0, dragDepth.current - 1);
-        if (dragDepth.current === 0) setDragging(false);
+        depth.current = Math.max(0, depth.current - 1);
+        if (depth.current === 0) setDragging(false);
       }}
-      onDragOver={event => event.preventDefault()}
-      onDrop={event => void onDrop(event)}
+      onDrop={event => void drop(event)}
     >
-      <h1>{t.apps.title}</h1>
-      <div className="sub">{systemWide ? t.apps.sub : t.apps.subScoped}</div>
-
-      <div className="tb">
-        <button
-          className={`b${systemWide ? ' pr' : ''}`}
-          aria-pressed={systemWide}
-          disabled={busy}
-          onClick={toggleSystemWide}
-        >
-          {systemWide ? t.apps.systemWideOn : t.apps.systemWideOff}
-        </button>
-        <button
-          className={`b${killswitch ? ' pr' : ''}`}
-          aria-pressed={killswitch}
-          disabled={busy || !state.protection.supported || !state.protection.admin}
-          onClick={toggleKillswitch}
-        >
-          {killswitch ? t.apps.killswitchOn : t.apps.killswitchOff}
-        </button>
-      </div>
-
-      <div className="tb">
-        <button className={`b${open ? '' : ' pr'}`} aria-expanded={open} onClick={togglePanel}>
-          {open ? t.apps.close : t.apps.add}
-        </button>
-        <button className="b" disabled={busy} onClick={() => void browse()}>
+      <header>
+        <div>
+          <h1>{t.apps.title}</h1>
+          <p>{systemWide ? t.apps.sub : t.apps.subScoped}</p>
+        </div>
+        <button className="btn" disabled={ui.busy} onClick={() => void browse()}>
+          <FolderOpen />
           {t.apps.browse}
         </button>
+        <button className="btn main" disabled={ui.busy} onClick={() => void openPicker()}>
+          <Plus />
+          {t.apps.add}
+        </button>
+      </header>
+
+      <div className="rows pair">
+        <SwitchRow
+          title={t.settings.routing.systemWide}
+          text={t.settings.routing.systemWideDesc}
+          on={systemWide}
+          disabled={ui.busy}
+          onToggle={() =>
+            void ui.act(
+              () => window.iprotate.setSystemProxy(!systemWide),
+              systemWide ? t.apps.direct : t.apps.systemWide,
+              t.apps.didNotWork
+            )
+          }
+        />
+        <SwitchRow
+          title={t.settings.protection.killswitch}
+          text={
+            !supported
+              ? t.settings.protection.descUnsupported
+              : admin
+                ? t.settings.protection.descAdmin
+                : t.settings.protection.descNoAdmin
+          }
+          on={killswitch}
+          disabled={ui.busy || !supported || !admin}
+          onToggle={() =>
+            void ui.act(
+              () => window.iprotate.setKillswitch(!killswitch),
+              killswitch
+                ? t.apps.killswitchTurnedOff
+                : systemWide
+                  ? t.apps.killswitchTurnedOn
+                  : t.apps.killswitchTurnedOnScoped,
+              t.apps.didNotWork
+            )
+          }
+        />
       </div>
 
-      {open ? (
-        <div className="ap-panel">
-          <div className="ap-head">
-            <div className="ap-tabs" role="tablist">
-              {(['running', 'installed'] as const).map(name => (
-                <button
-                  key={name}
-                  role="tab"
-                  aria-selected={tab === name}
-                  className={tab === name ? 'on' : ''}
-                  onClick={() => setTab(name)}
-                >
-                  {name === 'running' ? t.apps.tabRunning : t.apps.tabInstalled}
-                  {list ? <span className="ap-n">{list[name].length}</span> : null}
-                </button>
-              ))}
-            </div>
-            <label className="ap-search">
+      {apps.length === 0 ? (
+        <p className="empty">{systemWide ? t.apps.empty : t.apps.emptyScoped}</p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>{t.apps.app}</th>
+              <th>{t.apps.location}</th>
+              <th aria-label={t.apps.actions} />
+            </tr>
+          </thead>
+          <tbody>
+            {apps.map(file => (
+              <tr key={file}>
+                <td>{nameOf(file)}</td>
+                <td className="long quiet">{file}</td>
+                <td className="tools">
+                  {state.platform === 'linux' ? (
+                    // Linux needs a launch from here to give the app its own network scope.
+                    <button
+                      aria-label={t.apps.launchAria(nameOf(file))}
+                      title={t.apps.launchTitle}
+                      disabled={ui.busy}
+                      onClick={() =>
+                        void ui.act(
+                          () => window.iprotate.launchApp(file),
+                          t.apps.launched,
+                          t.apps.didNotWork
+                        )
+                      }
+                    >
+                      <Play />
+                    </button>
+                  ) : null}
+                  <button
+                    aria-label={t.apps.removeAria(nameOf(file))}
+                    title={t.apps.remove}
+                    disabled={ui.busy}
+                    onClick={() =>
+                      void ui.act(
+                        () => window.iprotate.setSplitTunnel({ apps: apps.filter(app => app !== file) }),
+                        t.apps.removed,
+                        t.apps.didNotWork
+                      )
+                    }
+                  >
+                    <Trash2 />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      {dragging ? <div className="veil">{t.apps.drop}</div> : null}
+
+      {picking ? (
+        <Dialog wide title={t.apps.add} onClose={() => setPicking(false)}>
+          <div className="finder">
+            <Choice
+              label={t.apps.add}
+              value={tab}
+              options={[
+                ['running', t.apps.tabRunning],
+                ['installed', t.apps.tabInstalled],
+              ]}
+              onPick={setTab}
+            />
+            <label className="search">
               <Search />
               <input
+                autoFocus
                 value={query}
-                onChange={event => setQuery(event.target.value)}
                 placeholder={t.apps.search}
                 aria-label={t.apps.search}
-                autoFocus
+                onChange={event => setQuery(event.target.value)}
               />
             </label>
           </div>
 
-          <div className="ap-list" role="listbox" aria-multiselectable="true">
-            {loading && !list ? (
-              <div className="sub ap-empty">{t.apps.loading}</div>
-            ) : visible.length === 0 ? (
-              <div className="sub ap-empty">
-                {query
-                  ? t.apps.noMatch
-                  : tab === 'running'
-                    ? t.apps.noRunning
-                    : t.apps.noInstalled}
-              </div>
-            ) : (
-              visible.map(entry => {
-                const added = known.has(entry.path.toLowerCase());
-                const chosen = picked.has(entry.path);
-                return (
-                  <button
-                    key={entry.path}
-                    role="option"
-                    aria-selected={chosen}
-                    className={`ap-row${chosen ? ' sel' : ''}`}
-                    disabled={added || busy}
-                    onClick={() => togglePicked(entry.path)}
-                    title={entry.path}
-                  >
-                    <span className="ap-box">{added || chosen ? <Check /> : null}</span>
-                    <span className="ap-name">{entry.name}</span>
-                    <span className="ap-path">{added ? t.apps.addedBadge : entry.path}</span>
-                  </button>
-                );
-              })
-            )}
+          <div className="picker" role="listbox" aria-multiselectable="true" aria-label={t.apps.add}>
+            {visible.map(entry => {
+              const added = known.has(entry.path.toLowerCase());
+              const chosen = picked.includes(entry.path);
+              return (
+                <button
+                  key={entry.path}
+                  role="option"
+                  aria-selected={chosen}
+                  disabled={added || ui.busy}
+                  title={entry.path}
+                  onClick={() =>
+                    setPicked(current =>
+                      chosen ? current.filter(file => file !== entry.path) : [...current, entry.path]
+                    )
+                  }
+                >
+                  <i>{added || chosen ? <Check /> : null}</i>
+                  <span>{entry.name}</span>
+                  <small>{added ? t.apps.addedBadge : entry.path}</small>
+                </button>
+              );
+            })}
+            {visible.length === 0 ? (
+              <p className="quiet">
+                {!lists
+                  ? t.apps.loading
+                  : needle
+                    ? t.apps.noMatch
+                    : tab === 'running'
+                      ? t.apps.noRunning
+                      : t.apps.noInstalled}
+              </p>
+            ) : null}
           </div>
 
-          <div className="ap-foot">
-            <span className="sub">
-              {picked.size === 0 ? t.apps.selectHint : t.apps.selected(picked.size)}
+          <footer>
+            <span className="quiet start">
+              {picked.length ? t.apps.selected(picked.length) : t.apps.selectHint}
             </span>
-            <button
-              className="b pr"
-              disabled={busy || picked.size === 0}
-              onClick={() => void addPaths([...picked])}
-            >
-              {picked.size > 1 ? t.apps.addMany(picked.size) : t.apps.addOne}
+            <button className="btn" onClick={() => setPicking(false)}>
+              {t.common.cancel}
             </button>
-          </div>
-        </div>
+            <button
+              className="btn main"
+              disabled={ui.busy || picked.length === 0}
+              onClick={() => void add(picked)}
+            >
+              {picked.length > 1 ? t.apps.addMany(picked.length) : t.apps.addOne}
+            </button>
+          </footer>
+        </Dialog>
       ) : null}
-
-      {msg ? <div className="sub" style={{ marginBottom: 10 }}>{msg}</div> : null}
-
-      <table>
-        <thead>
-          <tr>
-            <th>{t.apps.app}</th>
-            <th>{t.apps.location}</th>
-            <th style={{ textAlign: 'right' }}>{t.apps.actions}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {apps.length === 0 ? (
-            <tr>
-              <td colSpan={3} className="sub">
-                {systemWide ? t.apps.empty : t.apps.emptyScoped}
-              </td>
-            </tr>
-          ) : (
-            apps.map(file => (
-              <tr key={file}>
-                <td>{appName(file)}</td>
-                <td className="mono sub" style={{ overflowWrap: 'anywhere' }}>
-                  {file}
-                </td>
-                <td>
-                  <div className="mini">
-                    {state.platform === 'linux' ? (
-                      <button
-                        aria-label={t.apps.launchAria(appName(file))}
-                        title={t.apps.launchTitle}
-                        disabled={busy}
-                        onClick={() => void launch(file)}
-                      >
-                        <Play />
-                      </button>
-                    ) : null}
-                    <button
-                      aria-label={t.apps.removeAria(appName(file))}
-                      title={t.apps.remove}
-                      onClick={() => remove(file)}
-                    >
-                      <Trash2 />
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))
-          )}
-        </tbody>
-      </table>
-
-      <div className="ap-veil" aria-hidden="true">
-        {t.apps.drop}
-      </div>
     </div>
   );
 }

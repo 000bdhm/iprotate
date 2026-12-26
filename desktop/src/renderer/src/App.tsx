@@ -1,99 +1,100 @@
-import { useEffect, useState } from 'react';
-import {
-  Activity as ActivityIcon,
-  AppWindow,
-  Home,
-  Network,
-  RotateCcw,
-  Settings as SettingsIcon,
-} from 'lucide-react';
-import { useIprotate } from '@/lib/hooks';
-import { useLang } from '@/components/lang-provider';
-import { cn } from '@/lib/utils';
-import type { View } from '@/lib/types';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { Activity as ActivityIcon, AppWindow, Globe, Network, Settings as Cog } from 'lucide-react';
 import { ClosePrompt } from '@/components/ClosePrompt';
+import { Glass } from '@/components/Glass';
+import { Sky } from '@/components/Sky';
+import { useLang } from '@/components/lang-provider';
+import { useIprotate } from '@/lib/hooks';
+import type { Point } from '@/lib/sky';
+import type { ActionResult, View } from '@/lib/types';
+import type { Ui } from '@/lib/ui';
 import { Activity } from '@/views/Activity';
 import { Apps } from '@/views/Apps';
-import { Overview } from '@/views/Overview';
+import { Home } from '@/views/Home';
 import { Proxies } from '@/views/Proxies';
 import { Settings } from '@/views/Settings';
 
 const DETAIL_KEY = 'iprotate.mapdetail';
+const SILL = 256; // how much of the pane shows on the home view
 
 function loadDetail(): number {
   const stored = Number(localStorage.getItem(DETAIL_KEY));
-  return Number.isInteger(stored) && stored >= 1 && stored <= 4 ? stored : 2;
+  return Number.isInteger(stored) && stored >= 1 && stored <= 4 ? stored : 4;
+}
+
+function pointOf(source?: { lat?: number | null; lon?: number | null } | null): Point | null {
+  return typeof source?.lat === 'number' && typeof source.lon === 'number'
+    ? { lat: source.lat, lon: source.lon }
+    : null;
 }
 
 export default function App() {
   const { state, error, refresh } = useIprotate();
   const { t } = useLang();
-  const [view, setView] = useState<View>('overview');
+  const [view, setView] = useState<View>('home');
   const [busy, setBusy] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [mapDetail, setMapDetail] = useState(loadDetail);
-  const [closePrompt, setClosePrompt] = useState(false);
-
-  const NAV: { value: View; label: string; icon: typeof Home }[] = [
-    { value: 'overview', label: t.nav.home, icon: Home },
-    { value: 'proxies', label: t.nav.proxies, icon: Network },
-    { value: 'apps', label: t.nav.apps, icon: AppWindow },
-    { value: 'activity', label: t.nav.activity, icon: ActivityIcon },
-  ];
+  const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
+  const [detail, setDetail] = useState(loadDetail);
+  const [closing, setClosing] = useState(false);
 
   // The main process asks before hiding to the tray or quitting.
-  useEffect(() => window.iprotate.onCloseRequest(() => setClosePrompt(true)), []);
+  useEffect(() => window.iprotate.onCloseRequest(() => setClosing(true)), []);
 
-  async function toggleRotation() {
-    if (!state) return;
+  useEffect(() => {
+    if (!note) return;
+    const id = window.setTimeout(() => setNote(null), note.bad ? 12_000 : 4_500);
+    return () => window.clearTimeout(id);
+  }, [note]);
 
-    setBusy(true);
-    const active = state.running || state.starting;
-    const result = active
-      ? await window.iprotate.stopRotation()
-      : await window.iprotate.startRotation();
-    setBusy(false);
-    setActionError(result.ok ? null : result.error || t.app.rotationFailed);
-    await refresh();
+  const ui: Ui = {
+    busy,
+    refresh,
+    say: (text, bad = false) => setNote({ text, bad }),
+    async act<T extends ActionResult>(
+      run: () => Promise<T>,
+      done: string | ((result: T) => string),
+      failed: string
+    ) {
+      setBusy(true);
+      const result = await run();
+      setBusy(false);
+      const text = !result.ok
+        ? result.error || failed
+        : typeof done === 'string'
+          ? done
+          : done(result);
+      if (text) ui.say(text, !result.ok);
+      await refresh();
+      return result;
+    },
+  };
+
+  const active = Boolean(state && (state.running || state.starting));
+
+  function toggle() {
+    void ui.act(
+      () => (active ? window.iprotate.stopRotation() : window.iprotate.startRotation()),
+      '',
+      t.app.rotationFailed
+    );
   }
 
-  // Space starts or stops rotation unless you are typing or a dialog is open.
+  // Space starts or stops rotation unless a control has the focus or a dialog is open.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.code !== 'Space' || event.defaultPrevented || settingsOpen) return;
-      const target = event.target as HTMLElement | null;
-      const tag = target?.tagName.toLowerCase();
-      if (
-        target?.getAttribute('role') === 'switch' ||
-        tag === 'select' ||
-        tag === 'input' ||
-        tag === 'textarea' ||
-        tag === 'button' ||
-        tag === 'a' ||
-        target?.isContentEditable
-      )
-        return;
+      if (event.code !== 'Space' || event.defaultPrevented || event.repeat) return;
+      if (!state || busy || view === 'settings' || document.querySelector('dialog[open]')) return;
+      const target = event.target as HTMLElement;
+      if (target.closest('button, a, input, select, textarea, [role="switch"]')) return;
       event.preventDefault();
-      void toggleRotation();
+      toggle();
     };
-
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  async function changeIp() {
-    if (!state) return;
-
-    setBusy(true);
-    const result = await window.iprotate.changeIp();
-    setBusy(false);
-    setActionError(result.ok ? null : result.error || t.app.changeFailed);
-    await refresh();
-  }
-
   function changeDetail(value: number) {
-    setMapDetail(value);
+    setDetail(value);
     try {
       localStorage.setItem(DETAIL_KEY, String(value));
     } catch {
@@ -103,100 +104,93 @@ export default function App() {
 
   if (!state) {
     return (
-      <div className="boot-screen">
-        <div className="sub">{error ? t.app.bridgeDown : t.app.connecting}</div>
-        {error ? (
-          <>
-            <pre>{error}</pre>
-            <button className="b" onClick={() => void refresh()}>
-              <RotateCcw />
-              {t.app.retry}
-            </button>
-          </>
-        ) : null}
-      </div>
+      <>
+        <Sky place={null} from={null} label="" detail={detail} floor={0} />
+        <div className="drag" />
+        <div className="boot" role="status">
+          <p>{error ? t.app.bridgeDown : t.app.connecting}</p>
+          {error ? (
+            <>
+              <pre>{error}</pre>
+              <button className="btn" onClick={() => void refresh()}>
+                {t.app.retry}
+              </button>
+            </>
+          ) : null}
+        </div>
+      </>
     );
   }
 
+  const connected = state.connected && state.running;
+  const rotations = state.history.filter(entry => entry.event === 'rotation');
+  const here = rotations.find(entry => entry.ip && entry.ip === state.ip);
+  const previous = rotations.find(entry => entry.ip && entry.ip !== state.ip) ?? null;
+  const place = connected ? (pointOf(state.current) ?? pointOf(here)) : null;
+  const city = state.current?.city || here?.city || state.country || '';
+
+  const NAV: [View, string, typeof Globe][] = [
+    ['home', t.nav.home, Globe],
+    ['proxies', t.nav.proxies, Network],
+    ['apps', t.nav.apps, AppWindow],
+    ['activity', t.nav.activity, ActivityIcon],
+    ['settings', t.nav.settings, Cog],
+  ];
+
   return (
-    <>
-      <div className={cn('app', state.running && 'run')}>
-        {settingsOpen ? null : <div className="titlebar" />}
+    <div className="app" style={{ '--sill': `${SILL}px` } as CSSProperties}>
+      <Sky place={place} from={place && pointOf(previous)} label={city} detail={detail} floor={SILL} />
 
-        <aside className="rail">
-          {NAV.map(item => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.value}
-                className={cn('nav', view === item.value && 'on')}
-                title={item.label}
-                aria-label={item.label}
-                aria-pressed={view === item.value}
-                onClick={() => setView(item.value)}
-              >
-                <Icon />
-              </button>
-            );
-          })}
+      <div className="drag" />
+      <span className="name">iprotate</span>
 
-          <div className="sp" />
+      <Glass className="nav">
+        <nav>
+          {NAV.map(([id, label, Icon]) => (
+            <button
+              key={id}
+              aria-current={view === id ? 'page' : undefined}
+              onClick={() => setView(id)}
+            >
+              <Icon />
+              {label}
+            </button>
+          ))}
+        </nav>
+      </Glass>
 
-          <button
-            className="nav"
-            title={t.nav.settings}
-            aria-label={t.nav.settings}
-            onClick={() => setSettingsOpen(true)}
-          >
-            <SettingsIcon />
-          </button>
-          <span className="dot" />
-        </aside>
-
-        <main>
-          {view === 'overview' ? (
-            <Overview
+      <main className={view === 'home' ? 'low' : undefined}>
+        <Glass className="pane">
+          {view === 'home' ? (
+            <Home
               state={state}
-              busy={busy}
-              error={actionError}
-              mapDetail={mapDetail}
-              live={!settingsOpen}
-              onToggle={() => void toggleRotation()}
-              onChange={() => void changeIp()}
+              ui={ui}
+              previous={previous}
+              recent={rotations}
+              onToggle={toggle}
             />
-          ) : null}
-
-          {view === 'proxies' ? (
-            <div className="scroll">
-              <Proxies state={state} onRefresh={refresh} />
+          ) : (
+            <div className="sheet" key={view}>
+              {view === 'proxies' ? <Proxies state={state} ui={ui} /> : null}
+              {view === 'apps' ? <Apps state={state} ui={ui} /> : null}
+              {view === 'activity' ? <Activity state={state} ui={ui} /> : null}
+              {view === 'settings' ? (
+                <Settings state={state} ui={ui} detail={detail} onDetail={changeDetail} />
+              ) : null}
             </div>
-          ) : null}
+          )}
+        </Glass>
+      </main>
 
-          {view === 'apps' ? (
-            <div className="scroll">
-              <Apps state={state} onRefresh={refresh} />
-            </div>
-          ) : null}
-
-          {view === 'activity' ? (
-            <div className="scroll">
-              <Activity state={state} onRefresh={refresh} />
-            </div>
-          ) : null}
-        </main>
+      <div className="notes" role="status">
+        {note ? (
+          <button className={note.bad ? 'note bad' : 'note'} onClick={() => setNote(null)}>
+            {note.text}
+          </button>
+        ) : null}
       </div>
 
-      {settingsOpen ? (
-        <Settings
-          state={state}
-          onRefresh={refresh}
-          onClose={() => setSettingsOpen(false)}
-          mapDetail={mapDetail}
-          onMapDetail={changeDetail}
-        />
-      ) : null}
-
-      {closePrompt ? <ClosePrompt onDone={() => setClosePrompt(false)} /> : null}
-    </>
+      {closing ? <ClosePrompt ui={ui} onDone={() => setClosing(false)} /> : null}
+    </div>
   );
 }

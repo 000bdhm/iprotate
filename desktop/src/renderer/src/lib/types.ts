@@ -249,7 +249,7 @@ export interface IprotateApi {
   onSpeedSample(callback: (sample: SpeedSample) => void): () => void;
   getCloseAction(): Promise<ActionResult & { action?: CloseAction }>;
   setCloseAction(action: CloseAction): Promise<ActionResult & { action?: CloseAction }>;
-  respondClose(action: 'tray' | 'quit', remember: boolean): Promise<ActionResult & { action?: CloseAction }>;
+  respondClose(action: 'tray' | 'quit' | 'cancel', remember: boolean): Promise<ActionResult & { action?: CloseAction }>;
   onCloseRequest(callback: () => void): () => void;
   clearLog(): Promise<ActionResult>;
   exportLog(): Promise<ActionResult & { path?: string; count?: number }>;
@@ -268,7 +268,7 @@ export interface IprotateApi {
   onTorProgress(callback: (percent: number) => void): () => void;
 }
 
-export type View = 'overview' | 'proxies' | 'apps' | 'activity';
+export type View = 'home' | 'proxies' | 'apps' | 'activity' | 'settings';
 
 declare global {
   interface Window {

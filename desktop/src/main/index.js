@@ -1687,6 +1687,7 @@ function registerIpc() {
   handle('app:close-response', payload => {
     closePromptPending = false;
     clearTimeout(closePromptTimer);
+    if (payload && payload.action === 'cancel') return { ok: true };
 
     const action = payload && payload.action === 'quit' ? 'quit' : 'tray';
     if (payload && payload.remember === true) newConfig().set('closeAction', action);
@@ -1770,8 +1771,8 @@ function registerIpc() {
 
     try {
       mainWindow.setTitleBarOverlay({
-        color: light ? '#e9ecef' : '#000000',
-        symbolColor: light ? '#3a3a3a' : '#8a8a8a',
+        color: light ? '#e9ecef' : '#00000000',
+        symbolColor: light ? '#3a3a3a' : '#ffffff',
         height: 46,
       });
     } catch {
@@ -2070,12 +2071,13 @@ function createWindow() {
     ...(bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) ? { x: bounds.x, y: bounds.y } : {}),
     minWidth: 1040,
     minHeight: 700,
-    backgroundColor: '#000000',
+    backgroundColor: '#0d1e42',
     title: 'iprotate',
     autoHideMenuBar: true,
     // No separate title bar: the app draws its own frame and the OS only paints the buttons.
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#000000', symbolColor: '#8a8a8a', height: 46 },
+    // Transparent, so the sky runs behind them.
+    titleBarOverlay: { color: '#00000000', symbolColor: '#ffffff', height: 46 },
     trafficLightPosition: { x: 18, y: 14 },
     show: false,
     webPreferences: {

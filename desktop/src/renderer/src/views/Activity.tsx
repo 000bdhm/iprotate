@@ -1,113 +1,91 @@
-import { useEffect, useState } from 'react';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { useState } from 'react';
+import { FileText, Trash2 } from 'lucide-react';
+import { Confirm } from '@/components/Dialog';
 import { useLang } from '@/components/lang-provider';
 import { formatTime, timeAgo } from '@/lib/format';
-import type { AppState, HistoryEntry } from '@/lib/types';
+import type { AppState } from '@/lib/types';
+import type { Ui } from '@/lib/ui';
 
-export function Activity({ state, onRefresh }: { state: AppState; onRefresh: () => Promise<void> }) {
+export function Activity({ state, ui }: { state: AppState; ui: Ui }) {
   const { lang, t } = useLang();
-  const lastRotationTime = state.lastRotation
-    ? new Date(state.lastRotation)
-    : null;
-  const [, setTick] = useState(0);
-  const [confirmClear, setConfirmClear] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState(false);
 
-  function eventLabel(event: HistoryEntry['event']): string {
-    if (event === 'rotation') return t.activity.changed;
-    if (event === 'rotation_failed') return t.activity.failed;
-    if (event === 'proxy_failed') return t.activity.proxyFailed;
-    return event;
-  }
-
-  useEffect(() => {
-    // Re-render every 30 seconds so the relative time stays honest.
-    const interval = setInterval(() => setTick(tick => tick + 1), 30_000);
-    return () => clearInterval(interval);
-  }, []);
-
-  async function clearLog() {
-    setConfirmClear(false);
-    const result = await window.iprotate.clearLog();
-    if (!result.ok) setError(result.error || t.activity.clearFailed);
-    else setError(null);
-    await onRefresh();
-  }
+  const labels: Record<string, string> = {
+    rotation: t.activity.changed,
+    rotation_failed: t.activity.failed,
+    proxy_failed: t.activity.proxyFailed,
+  };
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+      <header>
         <div>
           <h1>{t.activity.title}</h1>
-          <div className="sub">{t.activity.sub}</div>
+          <p>
+            {state.lastRotation
+              ? t.activity.lastRotation(timeAgo(state.lastRotation, t.common))
+              : t.activity.sub}
+          </p>
         </div>
-        <div>
-          {lastRotationTime ? (
-            <span className="sub" style={{ marginBottom: 8 }}>
-              {t.activity.lastRotation(timeAgo(state.lastRotation, t.common))}
-            </span>
-          ) : (
-            <span className="sub" style={{ marginBottom: 8, color: 'var(--dim)' }}>
-              {t.activity.noRotation}
-            </span>
-          )}
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button className="b" onClick={() => void window.iprotate.openPath('log')}>
-            {t.activity.openLog}
-          </button>
-          <button className="b" onClick={() => setConfirmClear(true)}>
-            {t.activity.clearLog}
-          </button>
-        </div>
-      </div>
+        <button className="btn" onClick={() => void window.iprotate.openPath('log')}>
+          <FileText />
+          {t.activity.openLog}
+        </button>
+        <button className="btn" disabled={!state.history.length} onClick={() => setConfirm(true)}>
+          <Trash2 />
+          {t.activity.clearLog}
+        </button>
+      </header>
 
-      {error ? <div className="sub err">{error}</div> : null}
-
-      <table>
-        <thead>
-          <tr>
-            <th>{t.activity.time}</th>
-            <th>{t.activity.event}</th>
-            <th>{t.activity.exit}</th>
-            <th>{t.activity.location}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {state.history.length === 0 ? (
+      {state.history.length === 0 ? (
+        <p className="empty">{t.activity.empty}</p>
+      ) : (
+        <table>
+          <thead>
             <tr>
-              <td colSpan={4} className="sub">
-                {t.activity.empty}
-              </td>
+              <th>{t.activity.time}</th>
+              <th>{t.activity.event}</th>
+              <th>{t.activity.exit}</th>
+              <th>{t.activity.location}</th>
             </tr>
-          ) : (
-            state.history.map((entry, index) => (
+          </thead>
+          <tbody>
+            {state.history.map((entry, index) => (
               <tr key={`${entry.time}-${index}`}>
-                <td className="mono">{formatTime(entry.time, lang)}</td>
-                <td>{eventLabel(entry.event)}</td>
-                <td className="mono">
+                <td>
+                  {formatTime(entry.time, lang)}
+                  <small>{timeAgo(entry.time, t.common)}</small>
+                </td>
+                <td>
+                  <span className={entry.event === 'rotation' ? 'tag good' : 'tag bad'}>
+                    {labels[entry.event] ?? entry.event}
+                  </span>
+                </td>
+                <td className="long">
                   {entry.event === 'rotation'
                     ? entry.ip || '—'
                     : entry.proxy || entry.error || t.activity.unknownError}
                 </td>
-                <td>
-                  {[entry.city, entry.country].filter(Boolean).join(', ') || '—'}
-                  <span className="sub"> · {timeAgo(entry.time, t.common)}</span>
-                </td>
+                <td>{[entry.city, entry.country].filter(Boolean).join(', ') || '—'}</td>
               </tr>
-            ))
-          )}
-        </tbody>
-      </table>
+            ))}
+          </tbody>
+        </table>
+      )}
 
-      {confirmClear ? (
-        <ConfirmDialog
+      {confirm ? (
+        <Confirm
           title={t.activity.confirmTitle}
-          message={t.activity.confirmBody}
-          confirmLabel={t.activity.confirmLabel}
-          danger
-          onCancel={() => setConfirmClear(false)}
-          onConfirm={() => void clearLog()}
+          text={t.activity.confirmBody}
+          action={t.activity.confirmLabel}
+          onClose={() => setConfirm(false)}
+          onConfirm={() =>
+            void ui.act(
+              () => window.iprotate.clearLog(),
+              t.settings.application.logCleared,
+              t.activity.clearFailed
+            )
+          }
         />
       ) : null}
     </>

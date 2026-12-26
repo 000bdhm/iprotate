@@ -144,12 +144,13 @@ iprotate stop
 
 ## Desktop app
 
-A black-and-white Electron app in `desktop/` drives the same CLI: start/stop rotation,
-the proxy pool, Tor, the system proxy, an activity log and a map of the IPs you have
-been assigned. It reads and writes the same `~/.iprotate` files as the CLI. Global shortcuts
-work while it is hidden in the tray: `Alt+R` starts/stops rotation, `Alt+K` toggles the
-killswitch, and both can be changed under Settings → Shortcuts. The interface ships in
-English and Turkish; pick one under Settings → Appearance.
+An Electron app in `desktop/` drives the same CLI: start/stop rotation, the proxy pool,
+Tor, the system proxy, an activity log and a map of the IPs you have been assigned. The
+window is a pane of glass in front of the sky over your current exit: day, dusk or night
+there, on the real clock. It reads and writes the same `~/.iprotate` files as the CLI.
+Global shortcuts work while it is hidden in the tray: `Alt+R` starts/stops rotation,
+`Alt+K` toggles the killswitch, and both can be changed under Settings → Shortcuts. The
+interface ships in English and Turkish; pick one under Settings → Appearance.
 
 The killswitch follows the system-wide routing choice. With system-wide on it blocks
 the whole machine; with it off it only blocks the apps listed under Apps, so the rest

@@ -1,380 +1,219 @@
-import { useEffect, useRef, useState } from 'react';
-import { FlaskConical, Trash2, Upload } from 'lucide-react';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { useRef, useState } from 'react';
+import { FlaskConical, Plus, Trash2, Upload } from 'lucide-react';
+import { Confirm, Dialog } from '@/components/Dialog';
 import { useLang } from '@/components/lang-provider';
-import type { AppState, ProxyTestRecord } from '@/lib/types';
+import type { AppState } from '@/lib/types';
+import type { Ui } from '@/lib/ui';
 
-type Result =
-  | { status: 'testing' }
-  | { status: 'ok'; ip?: string; country?: string; org?: string; latency?: number }
-  | { status: 'fail'; error?: string };
+const SLOW_MS = 2500;
 
-type StatusKey = 'active' | 'saved' | 'testing' | 'failed' | 'slow' | 'working';
-
-const MIME = '.txt,.json,.csv,.list,.conf,text/plain,application/json';
-
-function fromRecord(record: ProxyTestRecord | undefined): Result | undefined {
-  if (!record) return undefined;
-  return record.ok
-    ? {
-        status: 'ok',
-        ip: record.ip ?? undefined,
-        country: record.country ?? undefined,
-        org: record.org ?? undefined,
-        latency: record.latency,
-      }
-    : { status: 'fail', error: record.error ?? undefined };
+function entries(text: string): number {
+  return text.split(/[\r\n,]+/).filter(line => line.trim()).length;
 }
 
-function lines(text: string): string[] {
-  return text
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(line => line && !line.startsWith('#'));
-}
-
-export function Proxies({
-  state,
-  onRefresh,
-}: {
-  state: AppState;
-  onRefresh: () => Promise<void>;
-}) {
+export function Proxies({ state, ui }: { state: AppState; ui: Ui }) {
   const { t } = useLang();
-  const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<'man' | 'up'>('man');
+  const [adding, setAdding] = useState(false);
+  const [confirm, setConfirm] = useState(false);
   const [text, setText] = useState('');
-  const [msg, setMsg] = useState('');
-  const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
-  const [results, setResults] = useState<Record<string, Result>>(() => {
-    const seed: Record<string, Result> = {};
-    for (const [url, record] of Object.entries(state.proxyTestResults || {})) {
-      const mapped = fromRecord(record);
-      if (mapped) seed[url] = mapped;
-    }
-    return seed;
-  });
+  const [testing, setTesting] = useState<string[]>([]);
   const file = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open]);
+  const results = state.proxyTestResults || {};
+  const working = state.proxies.filter(proxy => results[proxy]?.ok).length;
+  const count = entries(text);
 
-  const valid = lines(text).length;
-  const working = Object.values(results).filter(result => result.status === 'ok').length;
-
-  async function add(raw: string) {
-    if (!lines(raw).length) {
-      setMsg(t.proxies.messages.noValid);
-      return;
-    }
-
-    setBusy(true);
-    const result = await window.iprotate.addProxies(raw);
-    setBusy(false);
-
-    if (!result.ok) {
-      setMsg(result.error || t.proxies.messages.addFailed);
-      return;
-    }
-
-    setMsg(t.proxies.messages.added(result.added?.length ?? 0, result.rejected?.length ?? 0));
+  async function add() {
+    const result = await ui.act(
+      () => window.iprotate.addProxies(text),
+      added => t.proxies.messages.added(added.added?.length ?? 0, added.rejected?.length ?? 0),
+      t.proxies.messages.addFailed
+    );
+    if (!result.added?.length) return; // keep the text, so it can be corrected
     setText('');
-    await onRefresh();
-    window.setTimeout(() => setOpen(false), 900);
+    setAdding(false);
   }
 
-  async function remove(proxy: string) {
-    const result = await window.iprotate.removeProxy(proxy);
-    if (!result.ok) setMsg(result.error || t.proxies.messages.removeFailed);
-    else setMsg(t.proxies.messages.removed);
-    setResults(current => {
-      const next = { ...current };
-      delete next[proxy];
-      return next;
-    });
-    await onRefresh();
-  }
-
-  async function test(proxy: string) {
-    setResults(current => ({ ...current, [proxy]: { status: 'testing' } }));
-    const result = await window.iprotate.testProxy(proxy);
-    setResults(current => ({
-      ...current,
-      [proxy]: result.ok
-        ? {
-            status: 'ok',
-            ip: result.ip,
-            country: result.country,
-            org: result.org,
-            latency: result.latency,
-          }
-        : { status: 'fail', error: result.error },
-    }));
-  }
-
-  async function testAll() {
-    if (busy) return;
-    setBusy(true);
-    const result = await window.iprotate.testAllProxies();
-    setBusy(false);
-
-    if (!result.ok) {
-      setMsg(result.error || t.proxies.messages.testFailed);
-      return;
-    }
-
-    setResults(current => {
-      const next = { ...current };
-      for (const item of result.results) {
-        const url = item.proxy || item.url;
-        if (!url) continue;
-        next[url] = item.ok
-          ? {
-              status: 'ok',
-              ip: item.ip,
-              country: item.country,
-              org: item.org,
-              latency: item.latency,
-            }
-          : { status: 'fail', error: item.error };
-      }
-      return next;
-    });
-    setMsg(t.proxies.messages.tested(result.testedCount, result.workingCount));
-    await onRefresh();
-  }
-
-  async function clear() {
-    const result = await window.iprotate.clearProxies();
-    setConfirmClear(false);
-    setMsg(result.ok ? t.proxies.messages.cleared : result.error || t.proxies.messages.clearFailed);
-    setResults({});
-    await onRefresh();
-  }
-
+  /** A file lands in the text box first, so you see what is about to be added. */
   async function read(found: File | undefined) {
     if (!found) return;
     const content = await found.text();
-    const found2 = lines(content);
-    if (!found2.length) {
-      setMsg(t.proxies.messages.noneInFile(found.name));
-      return;
-    }
-    setMsg(t.proxies.messages.read(found2.length, found.name));
-    await add(content);
+    if (entries(content) === 0) ui.say(t.proxies.messages.noneInFile(found.name), true);
+    else setText(current => [current.trim(), content.trim()].filter(Boolean).join('\n'));
   }
 
-  function status(proxy: string): StatusKey {
+  async function test(proxy: string) {
+    setTesting(current => [...current, proxy]);
+    await window.iprotate.testProxy(proxy); // the outcome is stored, and comes back with the state
+    await ui.refresh();
+    setTesting(current => current.filter(item => item !== proxy));
+  }
+
+  function status(proxy: string): [string, string] {
     const result = results[proxy];
-    if (!result) return proxy === state.currentProxy ? 'active' : 'saved';
-    if (result.status === 'testing') return 'testing';
-    if (result.status === 'fail') return 'failed';
-    return result.latency && result.latency > 2500 ? 'slow' : 'working';
+    if (testing.includes(proxy)) return ['', t.proxies.statusTesting];
+    if (result && !result.ok) return ['bad', t.proxies.statusFailed];
+    if (proxy === state.currentProxy && state.running) return ['good', t.proxies.statusActive];
+    if (!result) return ['', t.proxies.statusSaved];
+    return (result.latency ?? 0) > SLOW_MS
+      ? ['warn', t.proxies.statusSlow]
+      : ['good', t.proxies.statusWorking];
   }
-
-  const statusLabel: Record<StatusKey, string> = {
-    active: t.proxies.statusActive,
-    saved: t.proxies.statusSaved,
-    testing: t.proxies.statusTesting,
-    failed: t.proxies.statusFailed,
-    slow: t.proxies.statusSlow,
-    working: t.proxies.statusWorking,
-  };
 
   return (
     <>
-      <h1>{t.proxies.title}</h1>
-      <div className="sub">{t.proxies.subtitle(state.proxies.length, working)}</div>
-
-      <div className="tb">
-        <button className="b" onClick={() => setOpen(true)}>
-          {t.proxies.add}
-        </button>
-        <button className="b" disabled={!state.proxies.length || busy} onClick={() => void testAll()}>
-          {t.proxies.testAll}
-        </button>
-        <button className="b" disabled={!state.proxies.length} onClick={() => setConfirmClear(true)}>
+      <header>
+        <div>
+          <h1>{t.proxies.title}</h1>
+          <p>{t.proxies.subtitle(state.proxies.length, working)}</p>
+        </div>
+        <button
+          className="btn"
+          disabled={!state.proxies.length}
+          onClick={() => setConfirm(true)}
+        >
+          <Trash2 />
           {t.proxies.clearAll}
         </button>
-      </div>
+        <button
+          className="btn"
+          disabled={!state.proxies.length || ui.busy}
+          onClick={() =>
+            void ui.act(
+              () => window.iprotate.testAllProxies(),
+              done => t.proxies.messages.tested(done.testedCount, done.workingCount),
+              t.proxies.messages.testFailed
+            )
+          }
+        >
+          <FlaskConical />
+          {t.proxies.testAll}
+        </button>
+        <button className="btn main" onClick={() => setAdding(true)}>
+          <Plus />
+          {t.proxies.add}
+        </button>
+      </header>
 
-      {msg ? <div className="sub" style={{ marginBottom: 10 }}>{msg}</div> : null}
-
-      <table>
-        <thead>
-          <tr>
-            <th>{t.proxies.address}</th>
-            <th>{t.proxies.country}</th>
-            <th>{t.proxies.status}</th>
-            <th style={{ textAlign: 'right' }}>{t.proxies.actions}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {state.proxies.length === 0 ? (
+      {state.proxies.length === 0 ? (
+        <p className="empty">{t.proxies.empty(state.torPort)}</p>
+      ) : (
+        <table>
+          <thead>
             <tr>
-              <td colSpan={4} className="sub">
-                {t.proxies.empty(state.torPort)}
-              </td>
+              <th>{t.proxies.address}</th>
+              <th>{t.proxies.country}</th>
+              <th>{t.proxies.status}</th>
+              <th aria-label={t.proxies.actions} />
             </tr>
-          ) : (
-            state.proxies.map(proxy => {
+          </thead>
+          <tbody>
+            {state.proxies.map(proxy => {
               const result = results[proxy];
-              const key = status(proxy);
+              const [tone, label] = status(proxy);
               return (
                 <tr key={proxy}>
-                  <td className="mono" style={{ overflowWrap: 'anywhere' }}>
-                    {proxy}
-                  </td>
-                  <td>{result?.status === 'ok' ? result.country || '—' : '—'}</td>
+                  <td className="long">{proxy}</td>
+                  <td>{(result?.ok && result.country) || '—'}</td>
                   <td>
-                    <span
-                      className={`status${key === 'working' || key === 'active' ? ' ok' : ''}${
-                        key === 'failed' ? ' bad' : ''
-                      }`}
-                      title={result?.status === 'ok' && result.latency ? `${result.latency} ms` : undefined}
-                    >
-                      {statusLabel[key]}
+                    <span className={`tag ${tone}`} title={result?.error || undefined}>
+                      {label}
                     </span>
+                    {result?.ok && result.latency ? <small>{result.latency} ms</small> : null}
                   </td>
-                  <td>
-                    <div className="mini">
-                      <button
-                        aria-label={t.proxies.testAria}
-                        title={t.proxies.testTitle}
-                        disabled={result?.status === 'testing'}
-                        onClick={() => void test(proxy)}
-                      >
-                        <FlaskConical />
-                      </button>
-                      <button
-                        aria-label={t.proxies.removeAria}
-                        title={t.proxies.removeTitle}
-                        onClick={() => void remove(proxy)}
-                      >
-                        <Trash2 />
-                      </button>
-                    </div>
+                  <td className="tools">
+                    <button
+                      aria-label={`${t.proxies.testAria}: ${proxy}`}
+                      title={t.proxies.testTitle}
+                      disabled={testing.includes(proxy)}
+                      onClick={() => void test(proxy)}
+                    >
+                      <FlaskConical />
+                    </button>
+                    <button
+                      aria-label={`${t.proxies.removeAria}: ${proxy}`}
+                      title={t.proxies.removeTitle}
+                      onClick={() =>
+                        void ui.act(
+                          () => window.iprotate.removeProxy(proxy),
+                          t.proxies.messages.removed,
+                          t.proxies.messages.removeFailed
+                        )
+                      }
+                    >
+                      <Trash2 />
+                    </button>
                   </td>
                 </tr>
               );
-            })
-          )}
-        </tbody>
-      </table>
+            })}
+          </tbody>
+        </table>
+      )}
 
-      <div className={`mod${open ? ' on' : ''}`} onClick={event => {
-        if (event.target === event.currentTarget) setOpen(false);
-      }}>
-        <div className="mbox" role="dialog" aria-modal="true" aria-label={t.proxies.addTitle}>
-          <h1>{t.proxies.addTitle}</h1>
-          <div className="sub">{t.proxies.addSub}</div>
+      {state.running && state.proxies.length ? <p className="quiet">{t.proxies.note}</p> : null}
 
-          <div className="mt">
-            <button className={tab === 'man' ? 'on' : ''} onClick={() => setTab('man')}>
-              {t.proxies.typeIn}
-            </button>
-            <button className={tab === 'up' ? 'on' : ''} onClick={() => setTab('up')}>
+      {adding ? (
+        <Dialog wide title={t.proxies.addTitle} text={t.proxies.addSub} onClose={() => setAdding(false)}>
+          <textarea
+            className={over ? 'over' : undefined}
+            spellCheck={false}
+            autoFocus
+            value={text}
+            placeholder={t.proxies.placeholder}
+            aria-label={t.proxies.hint}
+            onChange={event => setText(event.target.value)}
+            onDragOver={event => {
+              event.preventDefault();
+              setOver(true);
+            }}
+            onDragLeave={() => setOver(false)}
+            onDrop={event => {
+              event.preventDefault();
+              setOver(false);
+              void read(event.dataTransfer.files[0]);
+            }}
+          />
+          <p className="quiet">{t.proxies.hint}</p>
+          <footer>
+            <button className="btn start" onClick={() => file.current?.click()}>
+              <Upload />
               {t.proxies.upload}
             </button>
-          </div>
-
-          <div className={`mp${tab === 'man' ? ' on' : ''}`}>
-            <textarea
-              className="pta"
-              spellCheck={false}
-              value={text}
-              onChange={event => setText(event.target.value)}
-              placeholder={t.proxies.placeholder}
-              aria-label={t.proxies.hint}
-            />
-            <div className="mh">
-              <span>{t.proxies.hint}</span>
-              <span>{t.proxies.valid(valid)}</span>
-            </div>
-          </div>
-
-          <div className={`mp${tab === 'up' ? ' on' : ''}`}>
-            <div
-              className={`dz${over ? ' over' : ''}`}
-              tabIndex={0}
-              role="button"
-              onClick={() => file.current?.click()}
-              onKeyDown={event => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault();
-                  file.current?.click();
-                }
-              }}
-              onDragOver={event => {
-                event.preventDefault();
-                setOver(true);
-              }}
-              onDragLeave={() => setOver(false)}
-              onDrop={event => {
-                event.preventDefault();
-                setOver(false);
-                void read(event.dataTransfer.files[0]);
-              }}
-            >
-              <Upload />
-              <b>{t.proxies.drop}</b>
-              <span>{t.proxies.browse}</span>
-              <span style={{ fontSize: 11, marginTop: 10, color: 'var(--dim)' }}>
-                .txt · .json · .csv · .list · .conf
-              </span>
-            </div>
-          </div>
-
-          <div className="mf">
-            <span className="sub">{msg}</span>
-            <button className="b" onClick={() => setOpen(false)}>
+            <button className="btn" onClick={() => setAdding(false)}>
               {t.common.cancel}
             </button>
-            <button
-              className="b pr"
-              style={tab === 'up' ? { display: 'none' } : undefined}
-              disabled={busy || valid === 0}
-              onClick={() => void add(text)}
-            >
-              {t.proxies.addButton}
+            <button className="btn main" disabled={ui.busy || count === 0} onClick={() => void add()}>
+              {t.proxies.addButton(count)}
             </button>
-          </div>
-
+          </footer>
           <input
             ref={file}
             type="file"
-            accept={MIME}
+            accept=".txt,.json,.csv,.list,.conf,text/plain,application/json"
             hidden
             onChange={event => {
               void read(event.target.files?.[0]);
               event.target.value = '';
             }}
           />
-        </div>
-      </div>
-
-      {state.running ? (
-        <div className="sub" style={{ marginTop: 14 }}>
-          {t.proxies.note}
-        </div>
+        </Dialog>
       ) : null}
 
-      {confirmClear ? (
-        <ConfirmDialog
+      {confirm ? (
+        <Confirm
           title={t.proxies.confirmTitle}
-          message={t.proxies.confirmBody(state.proxies.length)}
-          confirmLabel={t.proxies.confirmLabel}
-          danger
-          onCancel={() => setConfirmClear(false)}
-          onConfirm={() => void clear()}
+          text={t.proxies.confirmBody(state.proxies.length)}
+          action={t.proxies.confirmLabel}
+          onClose={() => setConfirm(false)}
+          onConfirm={() =>
+            void ui.act(
+              () => window.iprotate.clearProxies(),
+              t.proxies.messages.cleared,
+              t.proxies.messages.clearFailed
+            )
+          }
         />
       ) : null}
     </>

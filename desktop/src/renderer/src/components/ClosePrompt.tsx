@@ -1,87 +1,48 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ArrowDownToLine, LogOut } from 'lucide-react';
+import { Dialog } from '@/components/Dialog';
 import { useLang } from '@/components/lang-provider';
-import type { CloseAction } from '@/lib/types';
+import type { Ui } from '@/lib/ui';
 
-export function ClosePrompt({ onDone }: { onDone: () => void }) {
+export function ClosePrompt({ ui, onDone }: { ui: Ui; onDone: () => void }) {
   const { t } = useLang();
-  const [choice, setChoice] = useState<'tray' | 'quit'>('tray');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [remember, setRemember] = useState(false);
 
-  const choices: {
-    value: Extract<CloseAction, 'tray' | 'quit'>;
-    label: string;
-    hint: string;
-    icon: typeof LogOut;
-  }[] = [
-    { value: 'tray', label: t.close.keep, hint: t.close.keepHint, icon: ArrowDownToLine },
-    { value: 'quit', label: t.close.quit, hint: t.close.quitHint, icon: LogOut },
-  ];
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onDone();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onDone]);
-
-  async function answer(remember: boolean) {
-    setBusy(true);
-    const result = await window.iprotate.respondClose(choice, remember);
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error || t.close.failed);
-      return;
-    }
+  // Cancelling has to be reported too: the main process hides the window by itself
+  // when it hears nothing for 15 seconds.
+  async function answer(action: 'tray' | 'quit' | 'cancel') {
     onDone();
+    const result = await window.iprotate.respondClose(action, remember);
+    if (!result.ok) ui.say(result.error || t.close.failed, true);
   }
 
   return (
-    <div className="cover" role="dialog" aria-modal="true" aria-labelledby="close-title">
-      <div className="cbox">
-        <h2 id="close-title">{t.close.title}</h2>
-        <p>{t.close.sub}</p>
-
-        <div className="opts">
-          {choices.map(item => {
-            const Icon = item.icon;
-            const on = choice === item.value;
-            return (
-              <button
-                key={item.value}
-                className={`opt${on ? ' on' : ''}`}
-                aria-pressed={on}
-                onClick={() => setChoice(item.value)}
-              >
-                <Icon />
-                <div>
-                  <strong>{item.label}</strong>
-                  <small>{item.hint}</small>
-                </div>
-                <span className="tick" />
-              </button>
-            );
-          })}
-        </div>
-
-        {error ? <div className="sub err">{error}</div> : null}
-
-        <div className="cbox-foot">
-          <button className="b" onClick={onDone} disabled={busy}>
-            {t.close.cancel}
-          </button>
-          <button className="b" onClick={() => void answer(false)} disabled={busy}>
-            {t.close.once}
-          </button>
-          <button className="b pr" onClick={() => void answer(true)} disabled={busy}>
-            {t.close.save}
-          </button>
-        </div>
-
-        <div className="sub cbox-note">{t.close.note}</div>
+    <Dialog title={t.close.title} text={t.close.sub} onClose={() => void answer('cancel')}>
+      <div className="exits">
+        <button onClick={() => void answer('tray')}>
+          <ArrowDownToLine />
+          <strong>{t.close.keep}</strong>
+          <small>{t.close.keepHint}</small>
+        </button>
+        <button onClick={() => void answer('quit')}>
+          <LogOut />
+          <strong>{t.close.quit}</strong>
+          <small>{t.close.quitHint}</small>
+        </button>
       </div>
-    </div>
+      <footer>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={remember}
+            onChange={event => setRemember(event.target.checked)}
+          />
+          {t.close.remember}
+        </label>
+        <button className="btn" onClick={() => void answer('cancel')}>
+          {t.common.cancel}
+        </button>
+      </footer>
+    </Dialog>
   );
 }
