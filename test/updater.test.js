@@ -174,14 +174,14 @@ test('a download that hangs ends in an error', async t => {
   const { updater, seen } = await setup(t, { respond: res => res.write('x'), stallMs: 150 });
   seen.found = '2.0.0';
   await updater.check();
-  assert.deepEqual(updater.state(), { status: 'error', error: 'The download stopped halfway.' });
+  assert.deepEqual(updater.state(), { status: 'error', version: '2.0.0', error: 'The download stopped halfway.' });
 });
 
 test('an unreachable GitHub is an error, not "up to date"', async t => {
   const { updater, seen } = await setup(t);
   seen.found = new Error('offline');
   await updater.check();
-  assert.deepEqual(updater.state(), { status: 'error', error: 'offline' });
+  assert.deepEqual(updater.state(), { status: 'error', version: undefined, error: 'offline' });
 });
 
 test('without self-install a new version is only reported', async t => {

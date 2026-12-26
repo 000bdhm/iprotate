@@ -120,7 +120,10 @@ function createUpdater({ dir, canInstall, find, fetch, run = spawn, stallMs = ST
         installer = file;
         set({ status: 'ready', version, notes, url });
       } catch (err) {
-        if (!ready || state !== ready) set({ status: 'error', error: err.message || String(err) });
+        // The version tells a failed download from a failed check.
+        if (!ready || state !== ready) {
+          set({ status: 'error', version: state.version, error: err.message || String(err) });
+        }
       }
     })();
     return running;

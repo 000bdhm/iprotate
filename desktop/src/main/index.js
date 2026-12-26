@@ -57,6 +57,7 @@ const HISTORY_LIMIT = 120;
 const ROTATOR_BIN = path.join(ROOT, 'bin', 'iprotate.js');
 const UPDATE_DELAY_MS = 15 * 1000;
 const UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
+const UPDATE_RETRY_MS = 10 * 60 * 1000;
 
 // The CLI unrefs its rotation timer, so without a terminal attached the child
 // exits right after its first rotation. This host keeps its event loop alive.
@@ -339,9 +340,9 @@ const updater = createUpdater({
   // Only the Windows installer can replace a running copy.
   canInstall: app.isPackaged && process.platform === 'win32',
   find: async () => {
-    const config = newConfig();
-    const found = await updateChecker.findUpdate(config, { agent: updateAgent(), timeout: 20_000 });
-    config.set('lastUpdateCheck', Date.now());
+    const found = await updateChecker.findUpdate(newConfig(), { agent: updateAgent(), timeout: 20_000 });
+    // Read again: saving a copy from before the request would undo changes made meanwhile.
+    newConfig().set('lastUpdateCheck', Date.now());
     return found;
   },
   fetch: (url, options) => nodeFetch(url, { ...options, agent: updateAgent() }),
@@ -352,8 +353,13 @@ function autoUpdates() {
   return newConfig().get('updateAlwaysNo', false) !== true;
 }
 
-function checkInBackground() {
-  if (autoUpdates()) void updater.check();
+async function checkInBackground() {
+  if (autoUpdates()) await updater.check();
+
+  // Right after signing in there is often no network yet, so ask again soon. A download
+  // that failed waits the full time: it would start over from the first byte.
+  const { status, version } = updater.state();
+  setTimeout(checkInBackground, status === 'error' && !version ? UPDATE_RETRY_MS : UPDATE_EVERY_MS);
 }
 
 /* --------------------------------------------------------- speed */
@@ -2214,7 +2220,6 @@ if (!app.requestSingleInstanceLock()) {
     void disarmKillswitchOnStart();
 
     setTimeout(checkInBackground, UPDATE_DELAY_MS);
-    setInterval(checkInBackground, UPDATE_EVERY_MS);
   });
 
   app.on('window-all-closed', () => {
